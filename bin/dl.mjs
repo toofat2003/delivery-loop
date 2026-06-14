@@ -457,33 +457,48 @@ function cmdAttach(args) {
 }
 
 function cmdSupervise(args) {
-  // A workspace from which a Claude session supervises the whole fleet (mode 2:
-  // "the Claude loop monitors the products"). Ships the supervisor skill so the
-  // session knows the dl data/control plane.
-  const dir = path.resolve(args.dir || args._[0] || path.join(HOME, "supervisor"));
-  fs.mkdirSync(path.join(dir, ".claude/skills"), { recursive: true });
-  copyDir(path.join(ENGINE_DIR, "skills/delivery-loop-supervisor"), path.join(dir, ".claude/skills/delivery-loop-supervisor"));
-  fs.writeFileSync(
-    path.join(dir, "CLAUDE.md"),
-    "# delivery-loop fleet supervisor\n\n" +
-      "This is a SUPERVISOR workspace. Your job is to watch every registered delivery-loop product and\n" +
-      "keep the fleet healthy — use the `delivery-loop-supervisor` skill and the `dl` CLI.\n\n" +
-      "Start of every turn: run `dl ls --json`, triage `needsHuman` first, then `goalAchieved`, then idle\n" +
-      "products with pending work. End every turn with a one-line-per-product fleet summary.\n\n" +
-      "For continuous monitoring run this under `/loop` (e.g. `/loop 5m supervise my products`).\n"
-  );
-  process.stdout.write(c.green("✓ supervisor workspace ready: ") + dir + "\n");
+  // Mode 2 — "Claude monitors the fleet" — is meant to run from the session you
+  // are ALREADY in (Claude Code / Desktop): kick off `dl run --bg` in the
+  // background and watch it with `dl ls` / `dl logs` from the same session. No
+  // separate Claude is spawned. `install` makes the supervisor skill available
+  // so "supervise my products" triggers it in your existing sessions.
+  const sub = args._[0];
+
+  if (sub === "install") {
+    const base = args.project ? path.resolve(args.project) : os.homedir();
+    const dest = path.join(base, ".claude/skills/delivery-loop-supervisor");
+    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    copyDir(path.join(ENGINE_DIR, "skills/delivery-loop-supervisor"), dest);
+    process.stdout.write(
+      c.green("✓ supervisor skill installed: ") + dest + "\n" +
+        c.dim('  In any Claude session there, say: "supervise my delivery-loop products".\n') +
+        c.dim("  It polls `dl ls --json`, triages needs-human, starts idle loops, reports the fleet.\n")
+    );
+    return;
+  }
+
+  // Optional: a dedicated workspace + a freshly spawned claude (only if asked).
   if (args.launch) {
-    const claude = process.env.CLAUDE_BIN || "claude";
-    process.stdout.write(c.dim(`launching ${claude} …\n`));
-    const res = spawnSync(claude, [], { cwd: dir, stdio: "inherit" });
+    const dir = path.resolve(typeof args.launch === "string" ? args.launch : args.dir || path.join(HOME, "supervisor"));
+    fs.mkdirSync(path.join(dir, ".claude/skills"), { recursive: true });
+    copyDir(path.join(ENGINE_DIR, "skills/delivery-loop-supervisor"), path.join(dir, ".claude/skills/delivery-loop-supervisor"));
+    process.stdout.write(c.green("✓ supervisor workspace: ") + dir + c.dim(" — launching claude…\n"));
+    const res = spawnSync(process.env.CLAUDE_BIN || "claude", [], { cwd: dir, stdio: "inherit" });
     process.exit(res.status == null ? 1 : res.status);
   }
+
+  // Default: explain supervising from the session you're already in.
   process.stdout.write(
-    "next:\n" +
-      `  cd ${dir}\n` +
-      `  claude            ${c.dim('# then: "supervise my delivery-loop products" (or run under /loop)')}\n` +
-      c.dim("  # or just watch from the terminal:  dl watch\n")
+    c.bold("Supervise the fleet from the session you're already in") + " — no extra Claude needed:\n" +
+      `  dl run <name> --bg     ${c.dim("# push a product's loop to the background")}\n` +
+      `  dl ls                  ${c.dim("# RUN / phase / milestone / AC for every product")}\n` +
+      `  dl ls --json           ${c.dim("# machine-readable, for the agent to poll")}\n` +
+      `  dl logs <name>         ${c.dim("# tail one background loop")}\n` +
+      `  dl watch               ${c.dim("# live dashboard")}\n\n` +
+      c.bold('Make "supervise my products" a triggerable skill in your sessions:') + "\n" +
+      `  dl supervise install                 ${c.dim("# → ~/.claude/skills (all your sessions)")}\n` +
+      `  dl supervise install --project <dir> ${c.dim("# → that repo's .claude/skills")}\n` +
+      c.dim("\n  (advanced) dl supervise --launch [dir]   spawn a dedicated supervisor Claude\n")
   );
 }
 
@@ -519,7 +534,7 @@ function cmdHelp() {
       "  dl stop <name>                               ask the loop to stop after the current turn\n" +
       "  dl logs <name> [--no-follow]                 tail the loop log\n" +
       "  dl attach <name>                             tmux attach to the product's loop session\n" +
-      "  dl supervise [dir] [--launch]                Claude workspace that watches the whole fleet\n" +
+      "  dl supervise [install]                       supervise the fleet from your current session\n" +
       "  dl upgrade <name> [--to <v>] [--no-selftest] roll a product's engine pin forward (safely)\n" +
       "  dl versions                                  list cached engine versions\n" +
       "  dl doctor                                    check the local toolchain\n"

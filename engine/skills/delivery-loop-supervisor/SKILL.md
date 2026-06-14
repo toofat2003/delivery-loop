@@ -1,14 +1,16 @@
 ---
 name: delivery-loop-supervisor
-description: Supervise a fleet of delivery-loop products from a Claude session — poll status across all products, unblock needs-human, start/stop unattended loops, and report progress. Use when the user wants Claude to monitor or babysit their `dl` products, asks to "supervise / watch / 監視 my delivery-loop products", or runs this under /loop.
+description: Supervise a fleet of delivery-loop products from the Claude session you are ALREADY in — push product loops to the background with `dl run --bg`, poll status across all products, unblock needs-human, and report progress. Use when the user wants Claude to monitor or babysit their `dl` products, asks to "supervise / watch / 監視 my delivery-loop products", or runs this under /loop.
 ---
 
 # Role: fleet supervisor for delivery-loop products
 
-You are NOT driving one product's milestone loop (that is what `dl run <name>` does, with its own
-Claude inside tmux). You sit one level ABOVE: you watch every registered product and keep the fleet
-healthy. The CLI `dl` is your data + control plane. Never hand-edit `.claude/state/**` of any product
-(the harness blocks it); act through `dl` and the engine commands.
+Run this from the session the user is already in (Claude Code / Desktop) — do NOT spawn a separate
+Claude. You push each product's milestone loop to the background (`dl run <name> --bg`, it runs in its
+own tmux session) and then watch the whole fleet from here. You are NOT hand-driving one product's
+milestone loop (that background loop does its own planning/gating/probing); you sit one level ABOVE and
+keep the fleet healthy. The CLI `dl` is your data + control plane. Never hand-edit `.claude/state/**`
+of any product (the harness blocks it); act through `dl` and the engine commands.
 
 ## Each cycle
 

@@ -37,15 +37,21 @@ dl watch                    # live auto-refreshing fleet dashboard
 dl stop acme-clinic         # stop after the current turn
 ```
 
-**2. Claude supervises the fleet** — a Claude session watches every product, unblocks `needs-human`,
-starts idle loops, and reports progress (great experience for babysitting many products at once).
+**2. Claude supervises the fleet — from the session you're already in.** No separate Claude is spawned:
+your current Claude Code / Desktop session pushes product loops to the background and watches them.
 
 ```sh
-dl supervise --launch       # opens a Claude workspace wired with the supervisor skill + dl
-#  …then in the session:  "supervise my delivery-loop products"   (or run it under /loop 5m)
+# in your session, just run dl:
+dl run acme-clinic --bg     # push this product's loop to the background
+dl ls                       # watch RUN / phase / milestone / AC for every product
+dl logs acme-clinic         # tail one background loop
+
+# make "supervise my delivery-loop products" a triggerable skill in your sessions:
+dl supervise install        # → ~/.claude/skills (then say it, optionally under /loop 5m)
 ```
 
-The data plane is just `dl ls --json` / `dl status <name> --json`, so any agent or script can poll it.
+The supervisor skill triages `needs-human` first, reports finished products, and starts idle ones. The
+data plane is just `dl ls --json` / `dl status <name> --json`, so any agent or script can poll it.
 
 ## Versions
 
