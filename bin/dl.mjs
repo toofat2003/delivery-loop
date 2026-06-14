@@ -15,7 +15,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { spawnSync, execFileSync } from "node:child_process";
+import { spawn, spawnSync, execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -252,6 +252,77 @@ function cmdExec(args) {
   process.exit(res.status == null ? 1 : res.status);
 }
 
+function loopEnv(p) {
+  return {
+    ...process.env,
+    CLAUDE_PROJECT_DIR: p.path,
+    DL_PORT: String(p.port),
+    INTERACTIVE_LOOP_CWD: p.path,
+    INTERACTIVE_LOOP_TMUX: p.tmux,
+  };
+}
+
+function cmdRun(args) {
+  const name = args._[0];
+  if (!name) die("usage: dl run <name> [--bg]");
+  const reg = readRegistry();
+  const p = reg.products[name];
+  if (!p) die(`unknown product: ${name}`);
+  const loop = path.join(p.enginePath, "scripts/interactive-loop.sh");
+  if (!fs.existsSync(loop)) die(`engine interactive-loop.sh not found: ${loop}`);
+  const log = path.join(p.path, ".claude/state/interactive-loop.log");
+
+  if (args.bg) {
+    fs.mkdirSync(path.dirname(log), { recursive: true });
+    const out = fs.openSync(log, "a");
+    const ch = spawn("bash", [loop], { cwd: p.path, env: loopEnv(p), detached: true, stdio: ["ignore", out, out] });
+    ch.unref();
+    process.stdout.write(
+      c.green(`✓ ${name} loop started in background`) + ` (pid ${ch.pid}, tmux ${p.tmux})\n` +
+        `  logs  dl logs ${name}\n  watch dl ls\n  stop  dl stop ${name}\n`
+    );
+    return;
+  }
+  process.stdout.write(c.dim(`running ${name} loop in foreground (Ctrl-C to stop the supervisor; tmux ${p.tmux})\n`));
+  const res = spawnSync("bash", [loop], { cwd: p.path, env: loopEnv(p), stdio: "inherit" });
+  process.exit(res.status == null ? 1 : res.status);
+}
+
+function cmdStop(args) {
+  const name = args._[0];
+  if (!name) die("usage: dl stop <name>");
+  const reg = readRegistry();
+  const p = reg.products[name];
+  if (!p) die(`unknown product: ${name}`);
+  const stop = path.join(p.path, ".claude/state/interactive-loop.stop");
+  fs.mkdirSync(path.dirname(stop), { recursive: true });
+  fs.writeFileSync(stop, "stop requested via `dl stop` at " + new Date().toISOString() + "\n");
+  process.stdout.write(c.yellow(`stop requested for ${name}`) + c.dim(" — the loop ends after the current turn\n"));
+}
+
+function cmdLogs(args) {
+  const name = args._[0];
+  if (!name) die("usage: dl logs <name> [--no-follow]");
+  const reg = readRegistry();
+  const p = reg.products[name];
+  if (!p) die(`unknown product: ${name}`);
+  const log = path.join(p.path, ".claude/state/interactive-loop.log");
+  if (!fs.existsSync(log)) die(`no log yet for ${name} (run \`dl run ${name}\`)`);
+  const tailArgs = args["no-follow"] ? ["-n", "200", log] : ["-n", "200", "-f", log];
+  const res = spawnSync("tail", tailArgs, { stdio: "inherit" });
+  process.exit(res.status == null ? 0 : res.status);
+}
+
+function cmdAttach(args) {
+  const name = args._[0];
+  if (!name) die("usage: dl attach <name>");
+  const reg = readRegistry();
+  const p = reg.products[name];
+  if (!p) die(`unknown product: ${name}`);
+  const res = spawnSync("tmux", ["attach", "-t", p.tmux], { stdio: "inherit" });
+  process.exit(res.status == null ? 1 : res.status);
+}
+
 function cmdDoctor() {
   const checks = [
     ["node", ["--version"]],
@@ -279,6 +350,10 @@ function cmdHelp() {
       "  dl ls                                        dashboard of all products\n" +
       "  dl status [name]                             detail for one (or all) products\n" +
       "  dl exec <name> -- <args...>                  run the engine (milestone) against a product\n" +
+      "  dl run <name> [--bg]                          start the unattended loop (own tmux + port)\n" +
+      "  dl stop <name>                               ask the loop to stop after the current turn\n" +
+      "  dl logs <name> [--no-follow]                 tail the loop log\n" +
+      "  dl attach <name>                             tmux attach to the product's loop session\n" +
       "  dl doctor                                    check the local toolchain\n"
   );
 }
@@ -312,6 +387,10 @@ switch (cmd) {
   case "ls": case "list": cmdLs(); break;
   case "status": cmdStatus(args); break;
   case "exec": cmdExec(args); break;
+  case "run": cmdRun(args); break;
+  case "stop": cmdStop(args); break;
+  case "logs": cmdLogs(args); break;
+  case "attach": cmdAttach(args); break;
   case "doctor": cmdDoctor(); break;
   case undefined: case "help": case "--help": case "-h": cmdHelp(); break;
   default: die(`unknown command: ${cmd}\nrun \`dl help\``);

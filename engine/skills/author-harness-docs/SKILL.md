@@ -77,7 +77,7 @@ AskUserQuestion を使う。質問には2種類あり、ルールが違う:
 
 - `docs/00_GOAL.md` — North Star は Journey 1 を一本のシナリオに。Non-Goals は「後回し」+ Stage A の除外。
 - `docs/01_ACCEPTANCE_CRITERIA.md` — **MVP必須・差別化・品質バー(QB-x)のすべてが AC になる**(空状態・エラー時・オンボーディング・課金サーフェスも AC。これがプロトタイプ docs との違い)。ビルド順。
-- `.claude/acceptance-probes.json` — GOAL + 全AC。http サーフェスには `serve`。
+- `.claude/acceptance-probes.json` — GOAL + 全AC。http サーフェスには `serve`。**ポートは固定値を書かず `${DL_PORT}` を使う**(surface も serve も。例: `http://localhost:${DL_PORT}` / `--port ${DL_PORT}`)。ハーネスがプロダクトごとに DL_PORT を割当・注入するので、複数プロダクトを並行起動してもポート衝突しない。script プローブの scriptPassRegex にもポートを固定しない。
 - **導出マッピング表**(04_PRODUCT 末尾)を完成させる: 全 F-x/QB-x ⇄ 全 AC。validate-docs がこの表を機械検査する。
 
 バリデータの罠(先回りで守る):
