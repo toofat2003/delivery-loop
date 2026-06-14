@@ -53,6 +53,20 @@ dl supervise install        # → ~/.claude/skills (then say it, optionally unde
 The supervisor skill triages `needs-human` first, reports finished products, and starts idle ones. The
 data plane is just `dl ls --json` / `dl status <name> --json`, so any agent or script can poll it.
 
+## Secrets (API keys, tokens)
+
+`dl new` scaffolds `.env.harness.example` and gitignores `.env.harness` / `.env`. Put your keys there:
+
+```sh
+cp .env.harness.example .env.harness   # then fill in ANTHROPIC_API_KEY=… etc.
+```
+
+`dl run` and `dl exec` automatically point `HARNESS_ENV_FILE` at it. The engine loads it **only inside
+probe / build / serve subprocesses — never into the AI agent's own environment**, so a key needed to
+serve or test the product can't leak into the orchestrating model's context. `dl status <name>` shows
+whether a secrets file is present (never its contents). To share one file across products, set
+`HARNESS_ENV_FILE` in your shell and it wins over the per-product file.
+
 ## Versions
 
 ```sh

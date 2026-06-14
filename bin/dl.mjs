@@ -212,7 +212,17 @@ function cmdNew(args) {
   const enginePath = args.link ? ENGINE_DIR : ensureEngineCached(PKG.version);
 
   installProductFiles(dir, enginePath, { overwriteSettings: true });
-  fs.writeFileSync(path.join(dir, ".gitignore"), ".claude/state/\nnode_modules/\n*.log\n.DS_Store\n");
+  fs.writeFileSync(path.join(dir, ".gitignore"), ".claude/state/\nnode_modules/\n*.log\n.DS_Store\n.env\n.env.harness\n");
+  // Where API keys / tokens go. Loaded ONLY into probe/build/serve subprocesses
+  // (never the agent's env). `dl run`/`dl exec` auto-point HARNESS_ENV_FILE here.
+  fs.writeFileSync(
+    path.join(dir, ".env.harness.example"),
+    "# delivery-loop secrets for THIS product. Copy to `.env.harness` and fill in.\n" +
+      "# Loaded ONLY inside probe / build / serve subprocesses — NEVER into the AI\n" +
+      "# agent's own environment. `.env.harness` is gitignored. `dl run`/`dl exec`\n" +
+      "# auto-set HARNESS_ENV_FILE to it.\n" +
+      "# ANTHROPIC_API_KEY=\n# OPENAI_API_KEY=\n# DATABASE_URL=\n# STRIPE_SECRET_KEY=\n"
+  );
   writeLock(dir, { name, enginePath, engineVersion: PKG.version, port, tmux, createdAt: new Date().toISOString() });
 
   try {
@@ -346,6 +356,7 @@ function cmdStatus(args) {
         `  phase     ${st.phase}\n` +
         `  milestone ${st.milestone}  ${c.dim("→ " + st.goalRef)}\n` +
         `  AC        ${st.acDone}/${st.acTotal} done\n` +
+        `  secrets   ${secretsFile(p) ? c.green("✓ " + path.basename(secretsFile(p))) : c.dim("none (cp .env.harness.example .env.harness)")}\n` +
         (st.needsHuman ? c.red(`  ⚠ needs-human: ${path.join(p.path, ".claude/state/needs-human.md")}\n`) : "")
     );
   }
@@ -377,22 +388,40 @@ function cmdExec(args) {
   const p = reg.products[name];
   if (!p) die(`unknown product: ${name}`);
   const passthrough = args._.slice(1);
+  const env = { ...process.env, CLAUDE_PROJECT_DIR: p.path, DL_PORT: String(p.port) };
+  const sf = secretsFile(p);
+  if (sf) env.HARNESS_ENV_FILE = sf;
   const res = spawnSync("node", [path.join(p.enginePath, "scripts/milestone.mjs"), ...passthrough], {
     cwd: p.path,
     stdio: "inherit",
-    env: { ...process.env, CLAUDE_PROJECT_DIR: p.path, DL_PORT: String(p.port) },
+    env,
   });
   process.exit(res.status == null ? 1 : res.status);
 }
 
+// The product's secrets file, if any: an explicit HARNESS_ENV_FILE wins, else
+// the product's .env.harness / .env. Loaded by the engine ONLY into
+// probe/build/serve subprocesses, never the agent env.
+function secretsFile(p) {
+  if (process.env.HARNESS_ENV_FILE) return process.env.HARNESS_ENV_FILE;
+  for (const f of [".env.harness", ".env"]) {
+    const abs = path.join(p.path, f);
+    if (fs.existsSync(abs)) return abs;
+  }
+  return null;
+}
+
 function loopEnv(p) {
-  return {
+  const env = {
     ...process.env,
     CLAUDE_PROJECT_DIR: p.path,
     DL_PORT: String(p.port),
     INTERACTIVE_LOOP_CWD: p.path,
     INTERACTIVE_LOOP_TMUX: p.tmux,
   };
+  const sf = secretsFile(p);
+  if (sf) env.HARNESS_ENV_FILE = sf;
+  return env;
 }
 
 function cmdRun(args) {
