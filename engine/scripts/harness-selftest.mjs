@@ -1,0 +1,298 @@
+#!/usr/bin/env node
+// ─────────────────────────────────────────────────────────────────────────────
+// HARNESS SELFTEST — run the whole delivery loop against a toy product in a
+// throwaway sandbox and assert every gate behaves: doc validation, red-first,
+// spec freeze, harness-owned serve lifecycle, live probes, local squash merge,
+// machine-verified tick, the final goal gate, probe-rot reopening, and the
+// state-tamper hook. This is the regression net for the harness itself.
+//
+//   node .claude/scripts/harness-selftest.mjs        # exit 0 = all green
+//
+// NOTE: the sandbox is a TEMP git repo (a toy product). Fixture use is correct
+// here — we are testing the harness machinery, not shipping a product probe.
+// ─────────────────────────────────────────────────────────────────────────────
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import crypto from "node:crypto";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const PORT = 18200 + (process.pid % 1200);
+const SURFACE = `http://127.0.0.1:${PORT}`;
+
+const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), "harness-selftest-"));
+const results = [];
+function check(label, cond, detail = "") {
+  results.push({ label, ok: !!cond, detail });
+  console.log(`${cond ? "✓" : "✗"} ${label}${cond || !detail ? "" : `\n    ${detail.split("\n").slice(0, 6).join("\n    ")}`}`);
+}
+
+function cleanEnv() {
+  const env = { ...process.env };
+  for (const k of Object.keys(env)) {
+    if (k.startsWith("MILESTONE_") || k === "HARNESS_ENV_FILE" || k === "SUPER_CMS_ENV_FILE" || k === "CLAUDE_PROJECT_DIR") delete env[k];
+  }
+  env.CLAUDE_PROJECT_DIR = sandbox;
+  env.MILESTONE_LIGHT_CHECK = "node --version";
+  return env;
+}
+
+function run(args, opts = {}) {
+  const res = spawnSync(args[0], args.slice(1), {
+    cwd: sandbox,
+    encoding: "utf8",
+    env: { ...cleanEnv(), ...(opts.env || {}) },
+    input: opts.input,
+    timeout: 180000,
+  });
+  return { status: res.status ?? 1, out: `${res.stdout || ""}\n${res.stderr || ""}` };
+}
+
+const ms = (...a) => run(["node", path.join(sandbox, ".claude/scripts/milestone.mjs"), ...a]);
+const git = (...a) => run(["git", ...a]);
+
+function write(rel, content) {
+  const p = path.join(sandbox, rel);
+  fs.mkdirSync(path.dirname(p), { recursive: true });
+  fs.writeFileSync(p, content);
+}
+const read = (rel) => fs.readFileSync(path.join(sandbox, rel), "utf8");
+
+function treeHash() {
+  const sh = (cmd, args) =>
+    spawnSync(cmd, args, { cwd: sandbox, encoding: "utf8" }).stdout.trim();
+  const diff = sh("git", ["diff", "HEAD", "--binary"]);
+  const status = sh("git", ["status", "--porcelain=v1", "-uall"]);
+  return crypto.createHash("sha1").update(`${diff}\0${status}`).digest("hex");
+}
+const headSha = () => spawnSync("git", ["rev-parse", "HEAD"], { cwd: sandbox, encoding: "utf8" }).stdout.trim();
+
+// The selftest plays the role of codex-review.sh: it mints proof the same way
+// (this is NOT agent-reachable in real use — the PreToolUse hook blocks state
+// writes from the agent; here we ARE the trusted reviewer process).
+function mintProof(kind) {
+  write(
+    ".claude/state/codex-review-proof.json",
+    JSON.stringify({ at: new Date().toISOString(), scope: kind === "plan" ? "working-tree" : kind, kind, rc: 0, verdict: "approve", treeHash: treeHash(), head: headSha(), branch: "", engine: "selftest", args: "", outputTail: "" }, null, 2) + "\n"
+  );
+}
+
+// ── sandbox setup ────────────────────────────────────────────────────────────
+for (const f of ["milestone.mjs", "acceptance-probe.mjs", "validate-harness-docs.mjs", "hook-git-gate.mjs"]) {
+  write(path.join(".claude/scripts", f), fs.readFileSync(path.join(HERE, f), "utf8"));
+}
+write(
+  "server.mjs",
+  `import http from "node:http";\nimport fs from "node:fs";\nhttp.createServer((req, res) => { res.writeHead(200, {"content-type": "text/html"}); res.end(fs.readFileSync("content.html", "utf8")); }).listen(${PORT});\n`
+);
+write("content.html", "<h1>UNDER CONSTRUCTION placeholder</h1>\n");
+
+const GOAL_OUTCOME = "a visitor opens the home page and reads the Hello Dashboard heading with the construction placeholder gone";
+const GOAL_FALSIFIER = "the UNDER CONSTRUCTION placeholder is still served on the home page";
+write(
+  "docs/00_GOAL.md",
+  [
+    "# 00_GOAL",
+    "## North Star (one scenario)",
+    "A visitor opens the home page and reads the Hello Dashboard heading; the construction placeholder is gone from the served HTML.",
+    "## Goal Probe",
+    `- **Outcome**: ${GOAL_OUTCOME}`,
+    `- **Surface**: ${SURFACE}`,
+    `- **Falsifier**: ${GOAL_FALSIFIER}`,
+    "- **Scope**: pilot-only by explicit business decision (single demo page)",
+    "- **Evidence**: `node .claude/scripts/milestone.mjs probe GOAL`",
+    "## Non-Goals (explicit)",
+    "- Authentication",
+    "- Styling beyond the heading",
+    "## Stages → Acceptance Criteria",
+    "- Stage 1: home page heading → AC-001",
+  ].join("\n") + "\n"
+);
+const AC_OUTCOME = "the served home page shows the Hello Dashboard heading as real text";
+const AC_FALSIFIER = "the UNDER CONSTRUCTION placeholder is still present in the served HTML";
+write(
+  "docs/01_ACCEPTANCE_CRITERIA.md",
+  [
+    "# 01_ACCEPTANCE_CRITERIA",
+    "",
+    "## Acceptance Criteria",
+    "",
+    "- [ ] **AC-001 (home heading)**",
+    `  - **Outcome**: ${AC_OUTCOME}`,
+    `  - **Surface**: ${SURFACE}`,
+    `  - **Falsifier**: ${AC_FALSIFIER}`,
+    "  - **Evidence**: `node .claude/scripts/milestone.mjs probe AC-001`",
+  ].join("\n") + "\n"
+);
+write(
+  "docs/04_PRODUCT.md",
+  [
+    "# 04_PRODUCT — toy product definition",
+    "## ユーザージャーニー",
+    "### Journey 1: a visitor reads the heading",
+    "1. home — open the page — the Hello Dashboard heading is shown",
+    "## 機能リスト",
+    "### MVP必須",
+    "- **F-1**: the home page serves the Hello Dashboard heading — 根拠: Journey 1",
+    "## 価格と支払い構造(v1)",
+    "- 価格仮説: free demo (toy)",
+    "## Market-ready 品質バー",
+    "- (toy product: no additional bar)",
+    "## 画面一覧",
+    "| home | / | Hello Dashboard |",
+    "## 導出マッピング",
+    "| 項目 | AC |",
+    "|---|---|",
+    "| F-1 | AC-001 |",
+  ].join("\n") + "\n"
+);
+const probes = {
+  GOAL: {
+    outcome: GOAL_OUTCOME,
+    surface: SURFACE,
+    falsifier: GOAL_FALSIFIER,
+    serve: "node server.mjs",
+    checks: [{ path: "/", present: ["Hello Dashboard"], absent: ["UNDER CONSTRUCTION"] }],
+  },
+  "AC-001": {
+    outcome: AC_OUTCOME,
+    surface: SURFACE,
+    falsifier: AC_FALSIFIER,
+    serve: "node server.mjs",
+    checks: [{ path: "/", present: ["Hello Dashboard"], absent: ["UNDER CONSTRUCTION"] }],
+  },
+};
+write(".claude/acceptance-probes.json", JSON.stringify(probes, null, 2) + "\n");
+
+git("init", "-b", "main");
+git("config", "user.email", "selftest@example.com");
+git("config", "user.name", "harness-selftest");
+write(".gitignore", ".claude/state/\n");
+git("add", "-A");
+git("commit", "-m", "init: toy product + harness docs");
+
+// ── 1. doc validation ────────────────────────────────────────────────────────
+let r = ms("validate-docs");
+check("validate-docs PASSES on well-formed docs", r.status === 0, r.out);
+
+const goodAc = read("docs/01_ACCEPTANCE_CRITERIA.md");
+write("docs/01_ACCEPTANCE_CRITERIA.md", goodAc.replace(AC_OUTCOME, "the system can render headings"));
+r = ms("validate-docs");
+check("validate-docs REJECTS a capability Outcome", r.status !== 0 && /CAPABILITY/.test(r.out), r.out);
+write("docs/01_ACCEPTANCE_CRITERIA.md", goodAc);
+
+const goodProduct = read("docs/04_PRODUCT.md");
+write("docs/04_PRODUCT.md", goodProduct.replace("- **F-1**:", "- **F-2**: an unmapped feature — 根拠: nowhere\n- **F-1**:"));
+r = ms("validate-docs");
+check("validate-docs REJECTS a product item missing from the derivation mapping", r.status !== 0 && /PRODUCT_ITEM_UNMAPPED/.test(r.out), r.out);
+fs.rmSync(path.join(sandbox, "docs/04_PRODUCT.md"));
+r = ms("validate-docs");
+check("validate-docs REJECTS a missing 04_PRODUCT.md (no product definition → no delivery)", r.status !== 0 && /PRODUCT_DOC_MISSING/.test(r.out), r.out);
+write("docs/04_PRODUCT.md", goodProduct);
+git("checkout", "--", "."); // pristine
+
+// ── 2. red-first ─────────────────────────────────────────────────────────────
+write("content.html", "<h1>Hello Dashboard</h1>\n"); // pretend it's already built
+git("add", "-A");
+git("commit", "-m", "tmp: already satisfied");
+r = ms("start", "ac-001", "--goal", "AC-001");
+check("start BLOCKS when the AC probe already passes (red-first)", r.status === 2 && /RED-FIRST/.test(r.out), r.out);
+git("revert", "--no-edit", "HEAD");
+r = ms("start", "ac-001", "--goal", "AC-001");
+check("start proceeds when the probe is RED (and records probeRedAt)", r.status === 0 && /probe is RED/.test(r.out), r.out);
+const m1 = JSON.parse(read(".claude/state/milestone.json"));
+check("phase=planning on a fresh feat branch", m1.phase === "planning" && /^feat\//.test(m1.branch || ""), JSON.stringify(m1));
+
+// ── 3. plan gate ─────────────────────────────────────────────────────────────
+r = ms("gate", "commit");
+check("commit gate CLOSED while planning", r.status === 2, r.out);
+write("docs/plans/ac-001.md", "# Plan ac-001\nMake / serve the Hello Dashboard heading; placeholder gone; probe AC-001 green.\n");
+ms("review-plan");
+r = ms("plan-ok");
+check("plan-ok REFUSED without review proof", r.status === 2 && /no Codex review proof/.test(r.out), r.out);
+mintProof("plan");
+r = ms("plan-ok");
+check("plan-ok accepted with approve proof for this snapshot", r.status === 0, r.out);
+const m2 = JSON.parse(read(".claude/state/milestone.json"));
+check("spec freeze recorded at plan-ok", m2.specHashes && Object.keys(m2.specHashes).length === 3, JSON.stringify(m2.specHashes));
+
+// ── 4. spec freeze ───────────────────────────────────────────────────────────
+const goodProbes = read(".claude/acceptance-probes.json");
+write(".claude/acceptance-probes.json", goodProbes.replace("Hello Dashboard", "Hello"));
+r = ms("gate", "commit");
+check("commit gate BLOCKS after a probe needle is weakened mid-branch", r.status === 2 && /SPEC changed/.test(r.out), r.out);
+write(".claude/acceptance-probes.json", goodProbes);
+r = ms("replan");
+check("replan drops back to planning and unfreezes the spec", r.status === 0 && JSON.parse(read(".claude/state/milestone.json")).phase === "planning", r.out);
+ms("review-plan");
+mintProof("plan");
+ms("plan-ok");
+
+// ── 5. implement + harness-owned serve probe ────────────────────────────────
+ms("implement");
+write("content.html", "<h1>Hello Dashboard</h1>\n");
+r = ms("commit");
+check("milestone commit runs validate-docs + light check and mints precommit-ok", r.status === 0 && fs.existsSync(path.join(sandbox, ".claude/state/precommit-ok.json")), r.out);
+r = ms("gate", "commit");
+check("commit gate OPEN with fresh light check on this exact tree", r.status === 0, r.out);
+git("add", "-A");
+git("commit", "-m", "ac-001: serve Hello Dashboard heading");
+r = ms("probe", "AC-001");
+check("probe brings the surface up itself (serve) and PASSES live", r.status === 0 && /served-by-harness|probe PASSED/.test(r.out), r.out);
+const proofs = JSON.parse(read(".claude/state/served-proof.json"));
+check("kind=probe served-proof minted by the probe runner", proofs["AC-001"]?.kind === "probe", JSON.stringify(proofs));
+
+// ── 6. branch gate + local merge + machine-verified tick ────────────────────
+ms("branch-review");
+mintProof("branch");
+r = ms("branch-ok");
+check("branch-ok re-runs the live AC probe and opens the merge gate", r.status === 0 && JSON.parse(read(".claude/state/milestone.json")).phase === "branch_approved", r.out);
+r = ms("merge");
+check("merge lands via LOCAL squash (no remote) and ticks the AC", r.status === 0 && /"mode": "local"/.test(r.out) && /"tickedAc": "AC-001"/.test(r.out), r.out);
+check("AC-001 is [x] in the backlog of truth", /- \[x\] \*\*AC-001/.test(read("docs/01_ACCEPTANCE_CRITERIA.md")));
+r = git("status", "--porcelain", "--", "docs/01_ACCEPTANCE_CRITERIA.md");
+check("the tick was committed by the harness (next `start` won't hit a dirty tree)", r.status === 0 && !r.out.trim());
+
+// ── 7. final goal gate ───────────────────────────────────────────────────────
+r = ms("goal-review");
+check("goal-review re-runs all checked AC probes + GOAL probe", r.status === 0, r.out);
+mintProof("goal");
+r = ms("goal-ok");
+check("goal-ok passes; GOAL_ACHIEVED + auto-loop.done written", r.status === 0 && fs.existsSync(path.join(sandbox, ".claude/state/GOAL_ACHIEVED.md")) && fs.existsSync(path.join(sandbox, ".claude/state/auto-loop.done")), r.out);
+
+// ── 8. probe rot is reopened ─────────────────────────────────────────────────
+write("content.html", "<h1>UNDER CONSTRUCTION placeholder</h1>\n"); // regress the product
+r = ms("audit-probes");
+check("audit-probes FAILS on a rotted AC and reopens it", r.status === 2 && /- \[ \] \*\*AC-001/.test(read("docs/01_ACCEPTANCE_CRITERIA.md")), r.out);
+r = git("status", "--porcelain", "--", "docs/01_ACCEPTANCE_CRITERIA.md");
+check("the reopen was committed by the harness", r.status === 0 && !r.out.trim());
+write("content.html", "<h1>Hello Dashboard</h1>\n");
+
+// ── 9. state-tamper hook ─────────────────────────────────────────────────────
+const hook = (payload) =>
+  run(["node", path.join(sandbox, ".claude/scripts/hook-git-gate.mjs")], { input: JSON.stringify(payload) });
+r = hook({ tool_name: "Write", tool_input: { file_path: ".claude/state/codex-review-proof.json", content: "{}" } });
+check("hook BLOCKS Write into .claude/state (proof forging)", r.status === 2, r.out);
+r = hook({ tool_name: "Bash", tool_input: { command: "echo '{}' > .claude/state/served-proof.json" } });
+check("hook BLOCKS Bash redirect into .claude/state", r.status === 2, r.out);
+r = hook({ tool_name: "Bash", tool_input: { command: "cat .claude/state/milestone.json" } });
+check("hook ALLOWS reading state", r.status === 0, r.out);
+// Put the loop in a frozen phase and confirm the Bash hook blocks `git commit`.
+const mstate = JSON.parse(read(".claude/state/milestone.json"));
+write(".claude/state/milestone.json", JSON.stringify({ ...mstate, phase: "branch_review" }, null, 2));
+r = hook({ tool_name: "Bash", tool_input: { command: "git commit -m x" } });
+check("hook BLOCKS git commit while the branch is frozen (branch_review)", r.status === 2 && /frozen/i.test(r.out), r.out);
+write(".claude/state/milestone.json", JSON.stringify(mstate, null, 2));
+
+// ── report ───────────────────────────────────────────────────────────────────
+const failed = results.filter((x) => !x.ok);
+console.log(`\nharness selftest: ${results.length - failed.length}/${results.length} checks passed${failed.length ? " — FAIL" : ""}`);
+if (failed.length) {
+  for (const f of failed) console.error(`  ✗ ${f.label}`);
+  console.error(`sandbox kept for inspection: ${sandbox}`);
+  process.exit(1);
+}
+fs.rmSync(sandbox, { recursive: true, force: true });
+process.exit(0);
