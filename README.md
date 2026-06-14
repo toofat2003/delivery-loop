@@ -15,8 +15,8 @@ npm i -g delivery-loop      # or: npx delivery-loop <cmd>
 ```sh
 dl new acme-clinic          # scaffold + register a product (own dir, port, tmux session)
 cd acme-clinic && claude    # author the goal/AC with the author-harness-docs skill
-dl ls                       # dashboard: phase / milestone / AC progress / port for every product
-dl status acme-clinic       # detail for one product
+dl ls                       # dashboard: RUN / phase / milestone / AC progress / port for every product
+dl status acme-clinic       # detail for one product (--json for machines)
 dl exec acme-clinic -- status   # run the engine (milestone loop) against a product
 dl doctor                   # check node / git / tmux / gh / codex
 ```
@@ -25,6 +25,35 @@ Each product is its own git repo with a tiny footprint in `.claude/`: the engine
 product (shared) and is resolved per-product via `dl.lock.json -> enginePath` (the version pin). The
 canonical `node .claude/scripts/milestone.mjs …` commands keep working through thin wrappers that
 delegate to the shared engine.
+
+## Two ways to drive it
+
+**1. Standalone CLI** — the harness runs itself; no Claude needed for orchestration.
+
+```sh
+dl run acme-clinic --bg     # start the unattended milestone loop in its own tmux session
+dl logs acme-clinic         # tail the loop
+dl watch                    # live auto-refreshing fleet dashboard
+dl stop acme-clinic         # stop after the current turn
+```
+
+**2. Claude supervises the fleet** — a Claude session watches every product, unblocks `needs-human`,
+starts idle loops, and reports progress (great experience for babysitting many products at once).
+
+```sh
+dl supervise --launch       # opens a Claude workspace wired with the supervisor skill + dl
+#  …then in the session:  "supervise my delivery-loop products"   (or run it under /loop 5m)
+```
+
+The data plane is just `dl ls --json` / `dl status <name> --json`, so any agent or script can poll it.
+
+## Versions
+
+```sh
+dl versions                 # cached engine versions (~/.delivery-loop/versions/<v>)
+dl upgrade acme-clinic       # roll the product's engine pin forward — only if the new engine passes
+                            #   its self-test AND the product's docs still validate (else pin is held)
+```
 
 ## Isolation (parallel-safe by construction)
 
@@ -40,7 +69,12 @@ delegate to the shared engine.
 |---|---|
 | `bin/dl.mjs` | the CLI (new / ls / status / exec / doctor) |
 | `engine/scripts/` | the loop: `milestone.mjs`, `acceptance-probe.mjs`, hooks, validators, selftest |
-| `engine/docs/`, `engine/templates/`, `engine/skills/` | protocol, authoring method, doc templates, the authoring skill |
+| `engine/docs/`, `engine/templates/`, `engine/skills/` | protocol, authoring method, doc templates, the authoring + supervisor skills |
 | `scaffold/` | files written into a new product (`dl-shim.mjs`, `settings.json`) |
+| `scripts/check-engine-drift.mjs` | flags divergence between this (canonical) engine and the example repo |
 
-After changing anything under `engine/`, run `npm run selftest` (full loop against a sandbox, 29 checks).
+## Source of truth
+
+This package's `engine/` is the **canonical** harness. The original `delivery-loop-harness` repo keeps a
+vendored copy as a working example + self-test mother; `npm run drift` flags if the two diverge. After
+changing anything under `engine/`, run `npm run selftest` (full loop against a sandbox, 29 checks).

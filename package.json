@@ -1,7 +1,7 @@
 {
   "name": "delivery-loop",
   "version": "0.1.0",
-  "description": "An opinionated harness for shipping software with an AI agent, where \"done\" is a machine-verified fact about the running product. CLI + shared engine for managing many products in parallel.",
+  "description": "An opinionated harness for shipping software with an AI agent, where \"done\" is a machine-verified fact about the running product. CLI + shared engine for running and supervising many products in parallel.",
   "type": "module",
   "bin": {
     "dl": "bin/dl.mjs"
@@ -10,13 +10,28 @@
     "bin/",
     "engine/",
     "scaffold/",
-    "README.md"
+    "README.md",
+    "LICENSE"
+  ],
+  "keywords": [
+    "ai",
+    "agent",
+    "claude",
+    "codex",
+    "harness",
+    "acceptance-criteria",
+    "delivery",
+    "milestone",
+    "cli",
+    "orchestration"
   ],
   "engines": {
     "node": ">=18"
   },
   "scripts": {
-    "selftest": "node engine/scripts/harness-selftest.mjs"
+    "selftest": "node engine/scripts/harness-selftest.mjs",
+    "drift": "node scripts/check-engine-drift.mjs",
+    "prepublishOnly": "node engine/scripts/harness-selftest.mjs"
   },
   "license": "MIT"
 }
