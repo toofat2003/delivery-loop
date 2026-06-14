@@ -66,8 +66,16 @@ function nextPort(reg) {
 }
 
 // ── product status (read straight from the product's own state) ──────────────
+function loopRunning(p) {
+  const r = spawnSync("tmux", ["has-session", "-t", p.tmux], { stdio: "ignore" });
+  return r.status === 0;
+}
+
 function productStatus(p) {
-  const st = { phase: "—", milestone: "—", goalRef: "—", acDone: 0, acTotal: 0, flag: "" };
+  const st = {
+    phase: "—", milestone: "—", goalRef: "—", acDone: 0, acTotal: 0,
+    goalAchieved: false, needsHuman: false, running: false, flag: "",
+  };
   try {
     const m = JSON.parse(fs.readFileSync(path.join(p.path, ".claude/state/milestone.json"), "utf8"));
     st.phase = m.phase || "—";
@@ -79,9 +87,27 @@ function productStatus(p) {
     st.acDone = (ac.match(/^\s*-\s*\[x\]/gim) || []).length;
     st.acTotal = (ac.match(/^\s*-\s*\[[x ]\]/gim) || []).length;
   } catch {}
-  if (fs.existsSync(path.join(p.path, ".claude/state/GOAL_ACHIEVED.md"))) st.flag = c.green("GOAL ✓");
-  else if (fs.existsSync(path.join(p.path, ".claude/state/needs-human.md"))) st.flag = c.red("needs-human");
+  st.goalAchieved = fs.existsSync(path.join(p.path, ".claude/state/GOAL_ACHIEVED.md"));
+  st.needsHuman = fs.existsSync(path.join(p.path, ".claude/state/needs-human.md"));
+  st.running = loopRunning(p);
+  st.flag = st.goalAchieved ? c.green("GOAL ✓") : st.needsHuman ? c.red("needs-human") : st.running ? c.cyan("running") : "";
   return st;
+}
+
+// Structured snapshot for `--json` (the data plane a supervising Claude polls).
+function snapshot(reg, names) {
+  return names.map((name) => {
+    const p = reg.products[name];
+    const st = productStatus(p);
+    return {
+      name, path: p.path, port: p.port, tmux: p.tmux,
+      engineVersion: p.engineVersion,
+      phase: st.phase, milestone: st.milestone, goalRef: st.goalRef,
+      ac: { done: st.acDone, total: st.acTotal },
+      running: st.running, goalAchieved: st.goalAchieved, needsHuman: st.needsHuman,
+      needsHumanFile: st.needsHuman ? path.join(p.path, ".claude/state/needs-human.md") : null,
+    };
+  });
 }
 
 // ── scaffold ─────────────────────────────────────────────────────────────────
@@ -110,9 +136,69 @@ function shWrapper(name) {
   );
 }
 
+// ── version cache (the "shared engine + version pin" model) ──────────────────
+// Engines are cached once per version under ~/.delivery-loop/versions/<v>/engine.
+// Products pin a version (dl.lock.json.enginePath -> a cache dir), so they are
+// independent of where the `dl` package itself happens to live, and many
+// versions can coexist. `dl upgrade` rolls a product's pin forward.
+function versionsDir() {
+  return path.join(HOME, "versions");
+}
+function cachedEngineDir(v) {
+  return path.join(versionsDir(), v, "engine");
+}
+function ensureEngineCached(v) {
+  const dst = cachedEngineDir(v);
+  if (fs.existsSync(path.join(dst, "scripts/milestone.mjs"))) return dst;
+  if (v !== PKG.version) {
+    die(`engine version ${v} is not cached. Install delivery-loop@${v} and run \`dl versions\`, or use --to a cached version.`);
+  }
+  fs.mkdirSync(path.dirname(dst), { recursive: true });
+  copyDir(ENGINE_DIR, dst);
+  return dst;
+}
+
+// (Re)write the harness footprint + engine-pinned content into a product dir.
+// Used by `dl new` and `dl upgrade`. Product-authored files (docs/00_GOAL.md,
+// 01_…, .claude/acceptance-probes.json, .claude/state) are NEVER touched here.
+function installProductFiles(dir, engineDir, { overwriteSettings = true } = {}) {
+  fs.mkdirSync(path.join(dir, ".claude/scripts"), { recursive: true });
+  fs.mkdirSync(path.join(dir, "docs/plans"), { recursive: true });
+
+  // the one real vendored file + the canonical-path wrappers
+  fs.copyFileSync(path.join(PKG_ROOT, "scaffold/dl-shim.mjs"), path.join(dir, ".claude/scripts/dl-shim.mjs"));
+  const settingsDst = path.join(dir, ".claude/settings.json");
+  if (overwriteSettings || !fs.existsSync(settingsDst)) {
+    fs.copyFileSync(path.join(PKG_ROOT, "scaffold/settings.json"), settingsDst);
+  }
+  for (const w of JS_WRAPPERS) fs.writeFileSync(path.join(dir, ".claude/scripts", w), jsWrapper(w));
+  for (const w of SH_WRAPPERS) {
+    const f = path.join(dir, ".claude/scripts", w);
+    fs.writeFileSync(f, shWrapper(w));
+    fs.chmodSync(f, 0o755);
+  }
+
+  // engine-pinned content the in-session agent reads
+  copyDir(path.join(engineDir, "skills"), path.join(dir, ".claude/skills"));
+  copyDir(path.join(engineDir, "prompts"), path.join(dir, ".claude/prompts"));
+  copyDir(path.join(engineDir, "templates"), path.join(dir, "templates"));
+  fs.copyFileSync(path.join(engineDir, "docs/PROTOCOL.md"), path.join(dir, "docs/PROTOCOL.md"));
+  fs.copyFileSync(path.join(engineDir, "docs/AUTHORING.md"), path.join(dir, "docs/AUTHORING.md"));
+  fs.copyFileSync(path.join(engineDir, "harness.config.example.sh"), path.join(dir, "harness.config.example.sh"));
+  const claudeMd = path.join(engineDir, "CLAUDE.md");
+  if (fs.existsSync(claudeMd)) {
+    fs.copyFileSync(claudeMd, path.join(dir, "CLAUDE.md"));
+    fs.copyFileSync(claudeMd, path.join(dir, "AGENTS.md"));
+  }
+}
+
+function writeLock(dir, lock) {
+  fs.writeFileSync(path.join(dir, "dl.lock.json"), JSON.stringify(lock, null, 2) + "\n");
+}
+
 function cmdNew(args) {
   const name = args._[0];
-  if (!name) die("usage: dl new <name> [--dir <path>] [--port <n>]");
+  if (!name) die("usage: dl new <name> [--dir <path>] [--port <n>] [--link]");
   if (!/^[a-z0-9][a-z0-9-]*$/.test(name)) die(`invalid name '${name}' (use kebab-case: a-z 0-9 -)`);
   const reg = readRegistry();
   if (reg.products[name]) die(`product '${name}' already registered at ${reg.products[name].path}`);
@@ -121,50 +207,14 @@ function cmdNew(args) {
   if (fs.existsSync(dir) && fs.readdirSync(dir).length) die(`target dir not empty: ${dir}`);
   const port = args.port ? Number(args.port) : nextPort(reg);
   const tmux = `dl-${name}`;
+  // --link pins straight at this package's engine/ (live, for harness dev);
+  // default pins at the version cache (production: location-independent).
+  const enginePath = args.link ? ENGINE_DIR : ensureEngineCached(PKG.version);
 
-  // dirs
-  fs.mkdirSync(path.join(dir, ".claude/scripts"), { recursive: true });
-  fs.mkdirSync(path.join(dir, "docs/plans"), { recursive: true });
-
-  // the one real vendored file + the canonical-path wrappers
-  fs.copyFileSync(path.join(PKG_ROOT, "scaffold/dl-shim.mjs"), path.join(dir, ".claude/scripts/dl-shim.mjs"));
-  fs.copyFileSync(path.join(PKG_ROOT, "scaffold/settings.json"), path.join(dir, ".claude/settings.json"));
-  for (const w of JS_WRAPPERS) {
-    const f = path.join(dir, ".claude/scripts", w);
-    fs.writeFileSync(f, jsWrapper(w));
-  }
-  for (const w of SH_WRAPPERS) {
-    const f = path.join(dir, ".claude/scripts", w);
-    fs.writeFileSync(f, shWrapper(w));
-    fs.chmodSync(f, 0o755);
-  }
-
-  // content the in-session agent reads (pinned by engineVersion; dl upgrade refreshes)
-  copyDir(path.join(ENGINE_DIR, "skills"), path.join(dir, ".claude/skills"));
-  copyDir(path.join(ENGINE_DIR, "prompts"), path.join(dir, ".claude/prompts"));
-  copyDir(path.join(ENGINE_DIR, "templates"), path.join(dir, "templates"));
-  fs.copyFileSync(path.join(ENGINE_DIR, "docs/PROTOCOL.md"), path.join(dir, "docs/PROTOCOL.md"));
-  fs.copyFileSync(path.join(ENGINE_DIR, "docs/AUTHORING.md"), path.join(dir, "docs/AUTHORING.md"));
-  fs.copyFileSync(path.join(ENGINE_DIR, "harness.config.example.sh"), path.join(dir, "harness.config.example.sh"));
-
-  // operating rules: copy from the engine's bundled CLAUDE.md if present
-  const claudeMd = path.join(ENGINE_DIR, "CLAUDE.md");
-  if (fs.existsSync(claudeMd)) {
-    fs.copyFileSync(claudeMd, path.join(dir, "CLAUDE.md"));
-    fs.copyFileSync(claudeMd, path.join(dir, "AGENTS.md"));
-  }
-
+  installProductFiles(dir, enginePath, { overwriteSettings: true });
   fs.writeFileSync(path.join(dir, ".gitignore"), ".claude/state/\nnode_modules/\n*.log\n.DS_Store\n");
-  fs.writeFileSync(
-    path.join(dir, "dl.lock.json"),
-    JSON.stringify(
-      { name, enginePath: ENGINE_DIR, engineVersion: PKG.version, port, tmux, createdAt: new Date().toISOString() },
-      null,
-      2
-    ) + "\n"
-  );
+  writeLock(dir, { name, enginePath, engineVersion: PKG.version, port, tmux, createdAt: new Date().toISOString() });
 
-  // git init + first commit (best effort)
   try {
     execFileSync("git", ["init", "-q"], { cwd: dir });
     execFileSync("git", ["add", "-A"], { cwd: dir });
@@ -176,12 +226,12 @@ function cmdNew(args) {
     process.stderr.write(c.yellow("warn: git init/commit skipped: ") + (e.message || e) + "\n");
   }
 
-  reg.products[name] = { path: dir, port, tmux, enginePath: ENGINE_DIR, engineVersion: PKG.version, createdAt: new Date().toISOString() };
+  reg.products[name] = { path: dir, port, tmux, enginePath, engineVersion: PKG.version, createdAt: new Date().toISOString() };
   writeRegistry(reg);
 
   process.stdout.write(
     c.green("✓ created ") + c.bold(name) + "\n" +
-      `  dir   ${dir}\n  port  ${port}\n  tmux  ${tmux}\n  engine ${PKG.version}\n\n` +
+      `  dir   ${dir}\n  port  ${port}\n  tmux  ${tmux}\n  engine ${PKG.version} ${c.dim(enginePath)}\n\n` +
       "next:\n" +
       `  cd ${dir}\n` +
       `  claude            ${c.dim("# then: 「この事業アイデアから要件定義して」 (author-harness-docs)")}\n` +
@@ -189,13 +239,71 @@ function cmdNew(args) {
   );
 }
 
+function cmdVersions() {
+  const vd = versionsDir();
+  let vs = [];
+  try {
+    vs = fs.readdirSync(vd).filter((v) => fs.existsSync(path.join(vd, v, "engine/scripts/milestone.mjs")));
+  } catch {}
+  if (!vs.includes(PKG.version)) vs.push(PKG.version + c.dim(" (not yet cached — run `dl new`/`dl upgrade`)"));
+  process.stdout.write(c.bold("cached engine versions\n"));
+  for (const v of vs.sort()) {
+    const bare = stripAnsi(v).split(" ")[0];
+    const tag = bare === PKG.version ? c.green("  ← this CLI") : "";
+    process.stdout.write(`  ${v}${tag}\n`);
+  }
+  process.stdout.write(c.dim(`\ncache: ${vd}\n`));
+}
+
+function cmdUpgrade(args) {
+  const name = args._[0];
+  if (!name) die("usage: dl upgrade <name> [--to <version>] [--no-selftest]");
+  const reg = readRegistry();
+  const p = reg.products[name];
+  if (!p) die(`unknown product: ${name}`);
+  const target = args.to || PKG.version;
+  const from = p.engineVersion;
+  const engineDir = ensureEngineCached(target);
+
+  // 1. engine health: the target engine must pass its own full-loop self-test.
+  if (!args["no-selftest"]) {
+    process.stdout.write(c.dim(`· self-testing engine ${target} …\n`));
+    const st = spawnSync("node", [path.join(engineDir, "scripts/harness-selftest.mjs")], { stdio: ["ignore", "ignore", "inherit"] });
+    if (st.status !== 0) die(`engine ${target} failed its self-test — pin NOT changed (still ${from}).`);
+  }
+  // 2. product compat: if the product is authored, its docs must still validate.
+  if (fs.existsSync(path.join(p.path, "docs/00_GOAL.md"))) {
+    process.stdout.write(c.dim(`· validating ${name} docs against engine ${target} …\n`));
+    const vd = spawnSync("node", [path.join(engineDir, "scripts/milestone.mjs"), "validate-docs"], {
+      cwd: p.path,
+      stdio: ["ignore", "ignore", "inherit"],
+      env: { ...process.env, CLAUDE_PROJECT_DIR: p.path, DL_PORT: String(p.port) },
+    });
+    if (vd.status !== 0) die(`${name} docs do not validate against engine ${target} — pin NOT changed (still ${from}).`);
+  }
+
+  // 3. roll the pin forward + refresh engine-pinned content (keep settings.json).
+  installProductFiles(p.path, engineDir, { overwriteSettings: false });
+  const lock = (() => {
+    try { return JSON.parse(fs.readFileSync(path.join(p.path, "dl.lock.json"), "utf8")); } catch { return {}; }
+  })();
+  writeLock(p.path, { ...lock, name, enginePath: engineDir, engineVersion: target, port: p.port, tmux: p.tmux });
+  reg.products[name] = { ...p, enginePath: engineDir, engineVersion: target };
+  writeRegistry(reg);
+  process.stdout.write(c.green(`✓ ${name} upgraded`) + `  engine ${from} → ${c.bold(target)}\n`);
+}
+
 function fmtRow(cols, widths) {
   return cols.map((s, i) => String(s).padEnd(widths[i])).join("  ");
 }
 
-function cmdLs() {
+function cmdLs(args) {
   const reg = readRegistry();
   const names = Object.keys(reg.products);
+  if (args && args.json) {
+    process.stdout.write(JSON.stringify(snapshot(reg, names), null, 2) + "\n");
+    return;
+  }
   if (!names.length) {
     process.stdout.write(c.dim("no products yet — `dl new <name>`\n"));
     return;
@@ -203,9 +311,9 @@ function cmdLs() {
   const rows = names.map((n) => {
     const p = reg.products[n];
     const st = productStatus(p);
-    return [n, st.phase, st.milestone, `${st.acDone}/${st.acTotal}`, String(p.port), st.flag];
+    return [n, st.running ? "●" : "·", st.phase, st.milestone, `${st.acDone}/${st.acTotal}`, String(p.port), st.flag];
   });
-  const header = ["NAME", "PHASE", "MILESTONE", "AC", "PORT", ""];
+  const header = ["NAME", "RUN", "PHASE", "MILESTONE", "AC", "PORT", ""];
   const widths = header.map((h, i) => Math.max(h.length, ...rows.map((r) => stripAnsi(r[i]).length)));
   process.stdout.write(c.dim(fmtRow(header, widths)) + "\n");
   for (const r of rows) process.stdout.write(fmtRow(r, widths) + "\n");
@@ -218,6 +326,11 @@ function stripAnsi(s) {
 function cmdStatus(args) {
   const reg = readRegistry();
   const names = args._[0] ? [args._[0]] : Object.keys(reg.products);
+  if (args.json) {
+    const known = names.filter((n) => reg.products[n]);
+    process.stdout.write(JSON.stringify(args._[0] ? snapshot(reg, known)[0] || null : snapshot(reg, known), null, 2) + "\n");
+    return;
+  }
   for (const n of names) {
     const p = reg.products[n];
     if (!p) {
@@ -229,12 +342,32 @@ function cmdStatus(args) {
       c.bold(n) + (st.flag ? "  " + st.flag : "") + "\n" +
         `  dir       ${p.path}\n` +
         `  engine    ${p.engineVersion}  ${c.dim(p.enginePath)}\n` +
-        `  port      ${p.port}     tmux ${p.tmux}\n` +
+        `  port      ${p.port}     tmux ${p.tmux}  ${st.running ? c.cyan("(loop running)") : c.dim("(idle)")}\n` +
         `  phase     ${st.phase}\n` +
         `  milestone ${st.milestone}  ${c.dim("→ " + st.goalRef)}\n` +
-        `  AC        ${st.acDone}/${st.acTotal} done\n`
+        `  AC        ${st.acDone}/${st.acTotal} done\n` +
+        (st.needsHuman ? c.red(`  ⚠ needs-human: ${path.join(p.path, ".claude/state/needs-human.md")}\n`) : "")
     );
   }
+}
+
+function cmdWatch(args) {
+  const interval = Number(args.interval || 5) * 1000;
+  const tick = () => {
+    process.stdout.write("\x1b[2J\x1b[H"); // clear + home
+    process.stdout.write(c.bold(`delivery-loop · ${new Date().toLocaleTimeString()}`) + c.dim(`  (every ${interval / 1000}s, Ctrl-C to exit)\n\n`));
+    cmdLs({ _: [] });
+    const reg = readRegistry();
+    const needs = snapshot(reg, Object.keys(reg.products)).filter((s) => s.needsHuman);
+    if (needs.length) process.stdout.write("\n" + c.red(`⚠ needs-human: ${needs.map((n) => n.name).join(", ")}\n`));
+  };
+  tick();
+  const t = setInterval(tick, interval);
+  process.on("SIGINT", () => {
+    clearInterval(t);
+    process.stdout.write("\n");
+    process.exit(0);
+  });
 }
 
 function cmdExec(args) {
@@ -323,6 +456,37 @@ function cmdAttach(args) {
   process.exit(res.status == null ? 1 : res.status);
 }
 
+function cmdSupervise(args) {
+  // A workspace from which a Claude session supervises the whole fleet (mode 2:
+  // "the Claude loop monitors the products"). Ships the supervisor skill so the
+  // session knows the dl data/control plane.
+  const dir = path.resolve(args.dir || args._[0] || path.join(HOME, "supervisor"));
+  fs.mkdirSync(path.join(dir, ".claude/skills"), { recursive: true });
+  copyDir(path.join(ENGINE_DIR, "skills/delivery-loop-supervisor"), path.join(dir, ".claude/skills/delivery-loop-supervisor"));
+  fs.writeFileSync(
+    path.join(dir, "CLAUDE.md"),
+    "# delivery-loop fleet supervisor\n\n" +
+      "This is a SUPERVISOR workspace. Your job is to watch every registered delivery-loop product and\n" +
+      "keep the fleet healthy — use the `delivery-loop-supervisor` skill and the `dl` CLI.\n\n" +
+      "Start of every turn: run `dl ls --json`, triage `needsHuman` first, then `goalAchieved`, then idle\n" +
+      "products with pending work. End every turn with a one-line-per-product fleet summary.\n\n" +
+      "For continuous monitoring run this under `/loop` (e.g. `/loop 5m supervise my products`).\n"
+  );
+  process.stdout.write(c.green("✓ supervisor workspace ready: ") + dir + "\n");
+  if (args.launch) {
+    const claude = process.env.CLAUDE_BIN || "claude";
+    process.stdout.write(c.dim(`launching ${claude} …\n`));
+    const res = spawnSync(claude, [], { cwd: dir, stdio: "inherit" });
+    process.exit(res.status == null ? 1 : res.status);
+  }
+  process.stdout.write(
+    "next:\n" +
+      `  cd ${dir}\n` +
+      `  claude            ${c.dim('# then: "supervise my delivery-loop products" (or run under /loop)')}\n` +
+      c.dim("  # or just watch from the terminal:  dl watch\n")
+  );
+}
+
 function cmdDoctor() {
   const checks = [
     ["node", ["--version"]],
@@ -346,14 +510,18 @@ function cmdDoctor() {
 function cmdHelp() {
   process.stdout.write(
     c.bold(`dl — delivery-loop ${PKG.version}\n\n`) +
-      "  dl new <name> [--dir <path>] [--port <n>]   scaffold + register a product\n" +
-      "  dl ls                                        dashboard of all products\n" +
-      "  dl status [name]                             detail for one (or all) products\n" +
+      "  dl new <name> [--dir <path>] [--port <n>] [--link]   scaffold + register a product\n" +
+      "  dl ls [--json]                               dashboard of all products\n" +
+      "  dl status [name] [--json]                    detail for one (or all) products\n" +
+      "  dl watch [--interval <s>]                    live auto-refreshing dashboard\n" +
       "  dl exec <name> -- <args...>                  run the engine (milestone) against a product\n" +
-      "  dl run <name> [--bg]                          start the unattended loop (own tmux + port)\n" +
+      "  dl run <name> [--bg]                         start the unattended loop (own tmux + port)\n" +
       "  dl stop <name>                               ask the loop to stop after the current turn\n" +
       "  dl logs <name> [--no-follow]                 tail the loop log\n" +
       "  dl attach <name>                             tmux attach to the product's loop session\n" +
+      "  dl supervise [dir] [--launch]                Claude workspace that watches the whole fleet\n" +
+      "  dl upgrade <name> [--to <v>] [--no-selftest] roll a product's engine pin forward (safely)\n" +
+      "  dl versions                                  list cached engine versions\n" +
       "  dl doctor                                    check the local toolchain\n"
   );
 }
@@ -384,13 +552,17 @@ const [cmd, ...rest] = process.argv.slice(2);
 const args = parse(rest);
 switch (cmd) {
   case "new": cmdNew(args); break;
-  case "ls": case "list": cmdLs(); break;
+  case "ls": case "list": cmdLs(args); break;
   case "status": cmdStatus(args); break;
   case "exec": cmdExec(args); break;
   case "run": cmdRun(args); break;
   case "stop": cmdStop(args); break;
   case "logs": cmdLogs(args); break;
   case "attach": cmdAttach(args); break;
+  case "watch": cmdWatch(args); break;
+  case "supervise": cmdSupervise(args); break;
+  case "upgrade": cmdUpgrade(args); break;
+  case "versions": cmdVersions(); break;
   case "doctor": cmdDoctor(); break;
   case undefined: case "help": case "--help": case "-h": cmdHelp(); break;
   default: die(`unknown command: ${cmd}\nrun \`dl help\``);
