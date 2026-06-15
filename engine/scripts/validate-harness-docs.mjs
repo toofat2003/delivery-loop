@@ -29,7 +29,11 @@ const SECOND_SCOPE_RE = /\bsecond\s+(input|site|tenant|variant|workspace|url|cus
 const SUSPICIOUS_SCRIPT_RE =
   /\b(mkdtemp|tmpdir|temporary|temp project|fixture|writeTwoPageFixture|node_modules\/\.cache|about:blank|data:text\/html|hand-?writes?|scaffold(?:ed)? page)\b/i;
 const LOOPHOLE_PASS_RE = /^RAN LIVE & PASSED$|^PASSED$|✅ .*PASSED/i;
-const URL_RE = /^(https?:\/\/|file:\/\/|[A-Za-z0-9_./:-]*\$[A-Za-z_][A-Za-z0-9_]*|[A-Za-z0-9_.:/-]+)$/;
+// A concrete surface URL/artifact, optionally containing env refs ($VAR or
+// ${VAR}) — the probe runner expands these at run time. ${DL_PORT} is the
+// standard way to keep parallel products off each other's ports, so braces are
+// allowed inside the URL char class.
+const URL_RE = /^(https?:\/\/|file:\/\/|[A-Za-z0-9_./:-]*\$\{?[A-Za-z_][A-Za-z0-9_]*\}?|[A-Za-z0-9_.:/${}-]+)$/;
 // A needle this generic can never falsify anything ("div" is in every page).
 const WEAK_NEEDLE_RE = /^(div|span|html|body|head|main|app|page|<\/?[a-z]+>|ok|yes|true)$/i;
 

@@ -147,12 +147,18 @@ function versionsDir() {
 function cachedEngineDir(v) {
   return path.join(versionsDir(), v, "engine");
 }
-function ensureEngineCached(v) {
+function ensureEngineCached(v, { force = false } = {}) {
   const dst = cachedEngineDir(v);
-  if (fs.existsSync(path.join(dst, "scripts/milestone.mjs"))) return dst;
-  if (v !== PKG.version) {
+  const cached = fs.existsSync(path.join(dst, "scripts/milestone.mjs"));
+  if (cached && !force) return dst;
+  if (!cached && v !== PKG.version) {
     die(`engine version ${v} is not cached. Install delivery-loop@${v} and run \`dl versions\`, or use --to a cached version.`);
   }
+  if (force && v !== PKG.version) {
+    die(`--force can only re-cache the running CLI's version (${PKG.version}), not ${v}.`);
+  }
+  // (re)populate the cache from this package's engine
+  fs.rmSync(dst, { recursive: true, force: true });
   fs.mkdirSync(path.dirname(dst), { recursive: true });
   copyDir(ENGINE_DIR, dst);
   return dst;
@@ -267,13 +273,13 @@ function cmdVersions() {
 
 function cmdUpgrade(args) {
   const name = args._[0];
-  if (!name) die("usage: dl upgrade <name> [--to <version>] [--no-selftest]");
+  if (!name) die("usage: dl upgrade <name> [--to <version>] [--force] [--no-selftest]");
   const reg = readRegistry();
   const p = reg.products[name];
   if (!p) die(`unknown product: ${name}`);
   const target = args.to || PKG.version;
   const from = p.engineVersion;
-  const engineDir = ensureEngineCached(target);
+  const engineDir = ensureEngineCached(target, { force: !!args.force });
 
   // 1. engine health: the target engine must pass its own full-loop self-test.
   if (!args["no-selftest"]) {
@@ -564,7 +570,7 @@ function cmdHelp() {
       "  dl logs <name> [--no-follow]                 tail the loop log\n" +
       "  dl attach <name>                             tmux attach to the product's loop session\n" +
       "  dl supervise [install]                       supervise the fleet from your current session\n" +
-      "  dl upgrade <name> [--to <v>] [--no-selftest] roll a product's engine pin forward (safely)\n" +
+      "  dl upgrade <name> [--to <v>] [--force] [--no-selftest]  roll/refresh a product's engine pin\n" +
       "  dl versions                                  list cached engine versions\n" +
       "  dl doctor                                    check the local toolchain\n"
   );
