@@ -26,6 +26,28 @@ product (shared) and is resolved per-product via `dl.lock.json -> enginePath` (t
 canonical `node .claude/scripts/milestone.mjs …` commands keep working through thin wrappers that
 delegate to the shared engine.
 
+## Command reference
+
+`dl help` prints this list; `dl <command>` with bad/missing args prints that command's usage.
+
+| Command | What it does |
+|---|---|
+| `dl new <name> [--dir <path>] [--port <n>] [--link]` | Scaffold a product (own git repo, `.env.harness`, wrappers) and register it. Auto-assigns a free port + tmux name. `--dir` sets the location (default `./<name>`), `--port` overrides the port, `--link` pins this package's live engine instead of the version cache (harness dev). |
+| `dl ls [--json]` | Fleet dashboard: RUN ● / phase / milestone / AC progress / port. `--json` for machines. |
+| `dl status [name] [--json]` | Detail for one product (or all): dir, engine pin, port/tmux, phase, milestone, AC, secrets-file presence, needs-human path. |
+| `dl watch [--interval <s>]` | Live auto-refreshing dashboard (default 5s). |
+| `dl exec <name> -- <args...>` | Run the engine (`milestone.mjs`) against a product with its dir/port/secrets wired in. e.g. `dl exec acme -- status`, `-- validate-docs`, `-- probe AC-001`, `-- preflight`, `-- audit-probes`. |
+| `dl run <name> [--bg]` | Start the unattended milestone loop in the product's own tmux session (`dl-<name>`) on its own port. `--bg` detaches and logs to file. |
+| `dl stop <name>` | Ask the running loop to stop after the current turn. |
+| `dl logs <name> [--no-follow]` | Tail the loop log (`--no-follow` prints and exits). |
+| `dl attach <name>` | `tmux attach` to the product's loop session to watch/intervene live. |
+| `dl supervise [install] [--project <dir>] [--launch]` | Supervise the fleet from your current Claude session. `install` adds the supervisor skill to `~/.claude/skills` (or `--project` a repo) so "supervise my products" triggers it; bare `dl supervise` prints the how-to; `--launch` (advanced) spawns a dedicated supervisor Claude. |
+| `dl upgrade <name> [--to <v>] [--force] [--no-selftest]` | Roll the product's engine pin forward — only if the target engine passes its self-test **and** the product's docs still validate, else the pin is held. `--force` re-populates the cache from this package; `--to` targets a specific cached version. |
+| `dl versions` | List cached engine versions under `~/.delivery-loop/versions/`. |
+| `dl doctor` | Check the local toolchain (node / git / tmux / gh / codex) + engine + home paths. |
+
+Env knobs: `DL_HOME` (registry/cache root, default `~/.delivery-loop`), `DL_PORT_BASE` (port auto-assign start, default 4300), `DL_ENGINE` (override engine resolution), plus the engine's own `MILESTONE_*` / `HARNESS_ENV_FILE` (see `harness.config.example.sh`, scaffolded into each product).
+
 ## Two ways to drive it
 
 **1. Standalone CLI** — the harness runs itself; no Claude needed for orchestration.
