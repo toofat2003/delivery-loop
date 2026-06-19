@@ -26,13 +26,34 @@ product (shared) and is resolved per-product via `dl.lock.json -> enginePath` (t
 canonical `node .claude/scripts/milestone.mjs …` commands keep working through thin wrappers that
 delegate to the shared engine.
 
+## Improving an existing codebase (brownfield)
+
+The loop works on a repo you already have — not just fresh projects:
+
+```sh
+cd my-existing-app
+dl init                     # adopt this repo: merges hooks, appends to CLAUDE.md/.gitignore,
+                            #   detects your branch + test command — never overwrites your files
+git status                  # review what was added, then commit it
+claude                      # author docs: SKIP business discovery — first document what the
+                            #   code already does, then define THIS improvement's GOAL + AC
+dl exec my-existing-app -- validate-docs
+dl run my-existing-app      # red-first: the improvement's probe must fail on your branch first
+```
+
+`dl init` is non-destructive and idempotent: it merges the harness hooks into an existing
+`.claude/settings.json`, appends a delimited section to an existing `CLAUDE.md`, adds only the missing
+`.gitignore` lines, and writes wrappers only where they don't already exist. Your integration branch and
+light check (from `package.json` scripts) are detected into `dl.lock.json` and exported per-run.
+
 ## Command reference
 
 `dl help` prints this list; `dl <command>` with bad/missing args prints that command's usage.
 
 | Command | What it does |
 |---|---|
-| `dl new <name> [--dir <path>] [--port <n>] [--link]` | Scaffold a product (own git repo, `.env.harness`, wrappers) and register it. Auto-assigns a free port + tmux name. `--dir` sets the location (default `./<name>`), `--port` overrides the port, `--link` pins this package's live engine instead of the version cache (harness dev). |
+| `dl new <name> [--dir <path>] [--port <n>] [--link]` | **Greenfield.** Scaffold a NEW product (own git repo, `.env.harness`, wrappers) and register it. Auto-assigns a free port + tmux name. `--dir` sets the location (default `./<name>`), `--port` overrides the port, `--link` pins this package's live engine instead of the version cache (harness dev). |
+| `dl init [dir] [--name <n>] [--docs-dir <d>] [--light-check <cmd>]` | **Brownfield.** Adopt an EXISTING git repo (default: cwd) non-destructively: merges hooks into an existing `.claude/settings.json`, appends a delimited section to an existing `CLAUDE.md`/`AGENTS.md`, appends missing `.gitignore` lines, writes wrappers only where absent (skips+warns on collision), never commits your tree. Detects the integration branch + the light check (from `package.json`) into `dl.lock.json`. Idempotent. |
 | `dl ls [--json]` | Fleet dashboard: RUN ● / phase / milestone / AC progress / port. `--json` for machines. |
 | `dl status [name] [--json]` | Detail for one product (or all): dir, engine pin, port/tmux, phase, milestone, AC, secrets-file presence, needs-human path. |
 | `dl watch [--interval <s>]` | Live auto-refreshing dashboard (default 5s). |
