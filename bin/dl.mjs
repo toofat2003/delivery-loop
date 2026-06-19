@@ -3,6 +3,7 @@
 // shared engine per-product with isolation (own dir / port / tmux session).
 //
 //   dl new <name> [--dir <path>] [--port <n>]   scaffold + register a product
+//   dl init [dir]                                adopt an existing git repo
 //   dl ls                                        dashboard of all products
 //   dl status [name]                             detail for one (or all) products
 //   dl exec <name> -- <milestone args...>        run the engine against a product
@@ -198,8 +199,122 @@ function installProductFiles(dir, engineDir, { overwriteSettings = true } = {}) 
   }
 }
 
+function harnessExampleContent() {
+  return (
+    "# delivery-loop secrets for THIS product. Copy to `.env.harness` and fill in.\n" +
+    "# Loaded ONLY inside probe / build / serve subprocesses — NEVER into the AI\n" +
+    "# agent's own environment. `.env.harness` is gitignored. `dl run`/`dl exec`\n" +
+    "# auto-set HARNESS_ENV_FILE to it.\n" +
+    "# ANTHROPIC_API_KEY=\n# OPENAI_API_KEY=\n# DATABASE_URL=\n# STRIPE_SECRET_KEY=\n"
+  );
+}
+
+function installProductFilesBrownfield(dir, engineDir, docsDir) {
+  const skipped = [];
+  fs.mkdirSync(path.join(dir, ".claude/scripts"), { recursive: true });
+
+  fs.copyFileSync(path.join(PKG_ROOT, "scaffold/dl-shim.mjs"), path.join(dir, ".claude/scripts/dl-shim.mjs"));
+  for (const w of JS_WRAPPERS) {
+    const f = path.join(dir, ".claude/scripts", w);
+    if (fs.existsSync(f)) skipped.push(w);
+    else fs.writeFileSync(f, jsWrapper(w));
+  }
+  for (const w of SH_WRAPPERS) {
+    const f = path.join(dir, ".claude/scripts", w);
+    if (fs.existsSync(f)) {
+      skipped.push(w);
+      continue;
+    }
+    fs.writeFileSync(f, shWrapper(w));
+    fs.chmodSync(f, 0o755);
+  }
+
+  const settingsSrc = JSON.parse(fs.readFileSync(path.join(PKG_ROOT, "scaffold/settings.json"), "utf8"));
+  const settingsDst = path.join(dir, ".claude/settings.json");
+  if (!fs.existsSync(settingsDst)) {
+    fs.copyFileSync(path.join(PKG_ROOT, "scaffold/settings.json"), settingsDst);
+  } else {
+    try {
+      const existing = JSON.parse(fs.readFileSync(settingsDst, "utf8"));
+      if (!existing.hooks || typeof existing.hooks !== "object" || Array.isArray(existing.hooks)) existing.hooks = {};
+      for (const event of ["SessionStart", "PreCompact", "Stop", "PreToolUse"]) {
+        const srcEntries = settingsSrc.hooks?.[event] || [];
+        if (!Array.isArray(existing.hooks[event])) existing.hooks[event] = [];
+        for (const srcEntry of srcEntries) {
+          const srcCommands = (srcEntry.hooks || []).map((h) => h.command).filter(Boolean);
+          const hasCommand = existing.hooks[event].some((entry) =>
+            (entry.hooks || []).some((hook) => srcCommands.includes(hook.command))
+          );
+          if (!hasCommand) existing.hooks[event].push(JSON.parse(JSON.stringify(srcEntry)));
+        }
+      }
+      fs.writeFileSync(settingsDst, JSON.stringify(existing, null, 2) + "\n");
+    } catch {
+      fs.writeFileSync(settingsDst + ".dl-merge", JSON.stringify(settingsSrc, null, 2) + "\n");
+      process.stderr.write(c.yellow("warn: could not parse .claude/settings.json; wrote .claude/settings.json.dl-merge\n"));
+    }
+  }
+
+  copyDir(path.join(engineDir, "skills"), path.join(dir, ".claude/skills"));
+  copyDir(path.join(engineDir, "prompts"), path.join(dir, ".claude/prompts"));
+
+  fs.mkdirSync(path.join(dir, docsDir, "plans"), { recursive: true });
+  for (const doc of ["PROTOCOL.md", "AUTHORING.md"]) {
+    const dst = path.join(dir, docsDir, doc);
+    if (!fs.existsSync(dst)) fs.copyFileSync(path.join(engineDir, "docs", doc), dst);
+  }
+
+  const claudeMd = path.join(engineDir, "CLAUDE.md");
+  if (fs.existsSync(claudeMd)) {
+    const body = fs.readFileSync(claudeMd, "utf8");
+    const section = "\n<!-- BEGIN delivery-loop -->\n" + body + "\n<!-- END delivery-loop -->\n";
+    for (const f of ["CLAUDE.md", "AGENTS.md"]) {
+      const dst = path.join(dir, f);
+      if (!fs.existsSync(dst)) fs.writeFileSync(dst, body);
+      else {
+        const existing = fs.readFileSync(dst, "utf8");
+        if (!existing.includes("<!-- BEGIN delivery-loop -->")) fs.appendFileSync(dst, section);
+      }
+    }
+  }
+
+  const gitignore = path.join(dir, ".gitignore");
+  const required = [".claude/state/", ".env.harness", ".env"];
+  const existing = fs.existsSync(gitignore) ? fs.readFileSync(gitignore, "utf8") : "";
+  const lines = existing.split(/\r?\n/);
+  const missing = required.filter((line) => !lines.includes(line));
+  if (missing.length) {
+    const prefix = existing && !existing.endsWith("\n") ? "\n" : "";
+    fs.appendFileSync(gitignore, prefix + missing.join("\n") + "\n");
+  } else if (!fs.existsSync(gitignore)) {
+    fs.writeFileSync(gitignore, "");
+  }
+
+  const envExample = path.join(dir, ".env.harness.example");
+  if (!fs.existsSync(envExample)) fs.writeFileSync(envExample, harnessExampleContent());
+  return skipped;
+}
+
 function writeLock(dir, lock) {
   fs.writeFileSync(path.join(dir, "dl.lock.json"), JSON.stringify(lock, null, 2) + "\n");
+}
+
+function detectLightCheck(dir) {
+  const pkgFile = path.join(dir, "package.json");
+  if (!fs.existsSync(pkgFile)) return "";
+  try {
+    const scripts = JSON.parse(fs.readFileSync(pkgFile, "utf8")).scripts || {};
+    if (scripts.typecheck && scripts.test) return "npm run typecheck && npm test";
+    if (scripts.test) return "npm test";
+    if (scripts.typecheck) return "npm run typecheck";
+    if (scripts.build) return "npm run build";
+    if (scripts.lint) return "npm run lint";
+  } catch {}
+  return "";
+}
+
+function sanitizedName(raw) {
+  return raw.toLowerCase().replace(/[^a-z0-9-]/g, "-").replace(/^-+|-+$/g, "");
 }
 
 function cmdNew(args) {
@@ -221,15 +336,12 @@ function cmdNew(args) {
   fs.writeFileSync(path.join(dir, ".gitignore"), ".claude/state/\nnode_modules/\n*.log\n.DS_Store\n.env\n.env.harness\n");
   // Where API keys / tokens go. Loaded ONLY into probe/build/serve subprocesses
   // (never the agent's env). `dl run`/`dl exec` auto-point HARNESS_ENV_FILE here.
-  fs.writeFileSync(
-    path.join(dir, ".env.harness.example"),
-    "# delivery-loop secrets for THIS product. Copy to `.env.harness` and fill in.\n" +
-      "# Loaded ONLY inside probe / build / serve subprocesses — NEVER into the AI\n" +
-      "# agent's own environment. `.env.harness` is gitignored. `dl run`/`dl exec`\n" +
-      "# auto-set HARNESS_ENV_FILE to it.\n" +
-      "# ANTHROPIC_API_KEY=\n# OPENAI_API_KEY=\n# DATABASE_URL=\n# STRIPE_SECRET_KEY=\n"
-  );
-  writeLock(dir, { name, enginePath, engineVersion: PKG.version, port, tmux, createdAt: new Date().toISOString() });
+  fs.writeFileSync(path.join(dir, ".env.harness.example"), harnessExampleContent());
+  const createdAt = new Date().toISOString();
+  writeLock(dir, {
+    name, enginePath, engineVersion: PKG.version, port, tmux,
+    mainBranch: "main", docsDir: "docs", lightCheck: "", createdAt,
+  });
 
   try {
     execFileSync("git", ["init", "-q"], { cwd: dir });
@@ -242,7 +354,10 @@ function cmdNew(args) {
     process.stderr.write(c.yellow("warn: git init/commit skipped: ") + (e.message || e) + "\n");
   }
 
-  reg.products[name] = { path: dir, port, tmux, enginePath, engineVersion: PKG.version, createdAt: new Date().toISOString() };
+  reg.products[name] = {
+    path: dir, port, tmux, enginePath, engineVersion: PKG.version,
+    mainBranch: "main", docsDir: "docs", lightCheck: "", createdAt,
+  };
   writeRegistry(reg);
 
   process.stdout.write(
@@ -252,6 +367,63 @@ function cmdNew(args) {
       `  cd ${dir}\n` +
       `  claude            ${c.dim("# then: 「この事業アイデアから要件定義して」 (author-harness-docs)")}\n` +
       `  dl status ${name}\n`
+  );
+}
+
+function cmdInit(args) {
+  const dir = path.resolve(args._[0] || process.cwd());
+  const git = spawnSync("git", ["-C", dir, "rev-parse", "--is-inside-work-tree"], { stdio: "ignore" });
+  if (git.status !== 0) die(`not a git repo: ${dir} — use \`dl new\` for a fresh project, or \`git init\` here first`);
+
+  const rawBase = path.basename(dir);
+  const name = args.name || sanitizedName(rawBase);
+  if (!name) die(`could not derive product name from '${rawBase}' — pass --name <n>`);
+  if (!/^[a-z0-9][a-z0-9-]*$/.test(name)) die(`invalid name '${name}' (use kebab-case: a-z 0-9 -)`);
+  if (!args.name && name !== rawBase) process.stderr.write(c.yellow("note: ") + `sanitized product name '${rawBase}' → '${name}'\n`);
+
+  const reg = readRegistry();
+  const existingProduct = reg.products[name];
+  if (existingProduct && path.resolve(existingProduct.path) !== dir) {
+    die(`product '${name}' already registered at ${existingProduct.path} — pass --name`);
+  }
+  const port = args.port ? Number(args.port) : existingProduct?.port || nextPort(reg);
+  const tmux = existingProduct?.tmux || `dl-${name}`;
+  const enginePath = args.link ? ENGINE_DIR : ensureEngineCached(PKG.version);
+  let mainBranch = "main";
+  try {
+    mainBranch = execFileSync("git", ["-C", dir, "symbolic-ref", "--short", "HEAD"], { encoding: "utf8" }).trim() || "main";
+  } catch {}
+  const docsDir = args["docs-dir"] || "docs";
+  const lightCheck = args["light-check"] || detectLightCheck(dir) || "";
+  const skipped = installProductFilesBrownfield(dir, enginePath, docsDir);
+  const createdAt = existingProduct?.createdAt || new Date().toISOString();
+
+  const entry = {
+    path: dir, port, tmux, enginePath, engineVersion: PKG.version,
+    mainBranch, docsDir, lightCheck, brownfield: true, createdAt,
+  };
+  reg.products[name] = entry;
+  writeRegistry(reg);
+  writeLock(dir, {
+    name, enginePath, engineVersion: PKG.version, port, tmux,
+    mainBranch, docsDir, lightCheck, brownfield: true, createdAt,
+  });
+
+  process.stdout.write(
+    c.green("✓ adopted ") + c.bold(name) + "\n" +
+      `  dir        ${dir}\n` +
+      `  port       ${port}\n` +
+      `  tmux       ${tmux}\n` +
+      `  mainBranch ${mainBranch}\n` +
+      `  engine     ${PKG.version} ${c.dim(enginePath)}\n` +
+      (lightCheck ? `  lightCheck ${lightCheck}\n` : `  lightCheck ${c.dim("none (set with --light-check <cmd>)")}\n`) +
+      (skipped.length ? c.yellow(`  skipped wrappers already present: ${skipped.join(", ")}\n`) : "") +
+      "\nnext:\n" +
+      `  review:  git -C ${dir} status\n` +
+      "  docs:    skip business discovery — first DOCUMENT what the existing code already does\n" +
+      "           (02_CONTEXT/04_PRODUCT), then define the improvement's GOAL + AC, then probes\n" +
+      `  check:   dl exec ${name} -- validate-docs\n` +
+      `  run:     dl run ${name}\n`
   );
 }
 
@@ -394,7 +566,7 @@ function cmdExec(args) {
   const p = reg.products[name];
   if (!p) die(`unknown product: ${name}`);
   const passthrough = args._.slice(1);
-  const env = { ...process.env, CLAUDE_PROJECT_DIR: p.path, DL_PORT: String(p.port) };
+  const env = { ...process.env, ...productConfigEnv(p), CLAUDE_PROJECT_DIR: p.path, DL_PORT: String(p.port) };
   const sf = secretsFile(p);
   if (sf) env.HARNESS_ENV_FILE = sf;
   const res = spawnSync("node", [path.join(p.enginePath, "scripts/milestone.mjs"), ...passthrough], {
@@ -417,9 +589,27 @@ function secretsFile(p) {
   return null;
 }
 
+function productConfigEnv(p) {
+  const cfg = { ...p };
+  if (!cfg.mainBranch || !cfg.docsDir || !cfg.lightCheck) {
+    try {
+      const lock = JSON.parse(fs.readFileSync(path.join(p.path, "dl.lock.json"), "utf8"));
+      if (!cfg.mainBranch && lock.mainBranch) cfg.mainBranch = lock.mainBranch;
+      if (!cfg.docsDir && lock.docsDir) cfg.docsDir = lock.docsDir;
+      if (!cfg.lightCheck && lock.lightCheck) cfg.lightCheck = lock.lightCheck;
+    } catch {}
+  }
+  const env = {};
+  if (cfg.mainBranch) env.MILESTONE_MAIN_BRANCH = cfg.mainBranch;
+  if (cfg.docsDir && cfg.docsDir !== "docs") env.MILESTONE_AI_DOCS = cfg.docsDir;
+  if (cfg.lightCheck && process.env.MILESTONE_LIGHT_CHECK === undefined) env.MILESTONE_LIGHT_CHECK = cfg.lightCheck;
+  return env;
+}
+
 function loopEnv(p) {
   const env = {
     ...process.env,
+    ...productConfigEnv(p),
     CLAUDE_PROJECT_DIR: p.path,
     DL_PORT: String(p.port),
     INTERACTIVE_LOOP_CWD: p.path,
@@ -561,6 +751,7 @@ function cmdHelp() {
   process.stdout.write(
     c.bold(`dl — delivery-loop ${PKG.version}\n\n`) +
       "  dl new <name> [--dir <path>] [--port <n>] [--link]   scaffold + register a product\n" +
+      "  dl init [dir] [--name <n>] [--docs-dir <d>] [--light-check <cmd>]   adopt an EXISTING git repo (brownfield)\n" +
       "  dl ls [--json]                               dashboard of all products\n" +
       "  dl status [name] [--json]                    detail for one (or all) products\n" +
       "  dl watch [--interval <s>]                    live auto-refreshing dashboard\n" +
@@ -602,6 +793,7 @@ const [cmd, ...rest] = process.argv.slice(2);
 const args = parse(rest);
 switch (cmd) {
   case "new": cmdNew(args); break;
+  case "init": cmdInit(args); break;
   case "ls": case "list": cmdLs(args); break;
   case "status": cmdStatus(args); break;
   case "exec": cmdExec(args); break;

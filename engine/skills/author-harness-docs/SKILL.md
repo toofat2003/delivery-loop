@@ -1,6 +1,6 @@
 ---
 name: author-harness-docs
-description: Turn a rough business idea into market-ready product docs that the delivery-loop-harness can run on, via business discovery → autonomous research (competitors, papers, regulations, tech stack) → product definition (incl. pricing) → harness docs (docs/00_GOAL.md, 01_ACCEPTANCE_CRITERIA.md, 02_CONTEXT.md, 03_RESEARCH.md, 04_PRODUCT.md, .claude/acceptance-probes.json). Use when the user has an idea, brief, or "build me X" request — triggers include "ビジネス要件", "要件定義", "プロダクトを作りたい", "事業アイデア", "author the goal/acceptance criteria", "start a new product with the delivery loop".
+description: Turn a rough business idea (greenfield) OR an existing codebase you want to improve (brownfield) into harness docs the delivery-loop can run on. Greenfield: business discovery → autonomous research → product definition → harness docs. Brownfield (existing repo / dl init): SKIP business discovery — first document what the existing code already secures, then define the improvement's GOAL/AC. Produces docs/00_GOAL.md, 01_ACCEPTANCE_CRITERIA.md, 02_CONTEXT.md, 03_RESEARCH.md, 04_PRODUCT.md, .claude/acceptance-probes.json. Use when the user has an idea, brief, "build me X", OR wants to improve/extend an existing codebase with the loop — triggers include "ビジネス要件", "要件定義", "プロダクトを作りたい", "事業アイデア", "既存コードの改良", "このリポジトリにループを使う", "improve this codebase", "author the goal/acceptance criteria", "start a new product with the delivery loop", "dl init".
 ---
 
 # Author Harness Docs — ざっくりしたビジネスアイデアから、市場に出せる製品の docs へ
@@ -26,6 +26,35 @@ AskUserQuestion を使う。質問には2種類あり、ルールが違う:
 - **答えるのに必要な情報を先に出す。** リサーチ結果や下書きを見せてから聞く。人間は白紙への回答より具体物の修正のほうが得意。
 - **その質問はビジネス判断か?と自問する。** 技術判断ならユーザーに聞かず Stage B で調べて決める。聞いてよいのはビジネス上の制約だけ: 運用費の上限 / データの置き場所 / **顧客が実際に使う接点**(「ご家族は普段LINEを使いますか? 新しいアプリを入れてもらうのは現実的ですか?」) / 既存の契約・資産。
 - 1回の呼び出しは4問まで。おすすめは先頭+理由付き。**回答はすべて 02_CONTEXT.md の意思決定ログに原文に近い形で記録。**
+
+## モード判定(最初にやる)
+
+- **空ディレクトリ/新規事業(greenfield)** → 下の Stage A→D をそのまま。
+- **既にコードがある既存リポの改良(brownfield。`dl init` で採用した・コードベースが存在する)** → **Brownfield モード**(直下)。Stage A(ビジネスディスカバリー)は**やり直さない** — 製品はもう存在するからだ。
+
+## Brownfield モード(既存コードベースの改良)
+
+原則: 事業の成立検証はやり直さない。代わりに「**今あるものが何を担保しているかを先に文書化し**、その上に今回の改良を1スコープだけ載せる」。docs を**でっち上げない** — 既存コードを実際に読んで現状を起こす。
+
+- **B0 — 既存の棚卸し(まずここ。会話より先にコードを読む)**: コードベース・README・テスト/CI を読み、現在の製品が**実際に提供している挙動**・主要サーフェス(URL/CLI/画面)・データの流れ・既存テストを把握する。**「作業で既に担保されている部分」(動いている機能、通っているテスト)** を起こす:
+  - `02_CONTEXT.md` = 現状(誰が使っている/運用している、既存の制約、技術スタックは所与として記録)。business discovery の6項目は**既知の事実で埋める**(ユーザーに問い直さない。不明点だけ B1 で最小限確認)。
+  - `04_PRODUCT.md` = **現行プロダクト定義**。既存機能を `F-n` として列挙し、各根拠に「既存実装: <path>」。導出マッピング表に既存 F も載せる。
+  - ここで洗い出した**壊してはいけない不変条件**(既存の重要な振る舞い)は Falsifier / 回帰チェックの候補。
+- **B1 — 改良スコープ確定(ビジネス制約のみ最小確認)**: ユーザーに聞くのは「今回どの痛み/要望を解くか」「成功の数字」「後方互換・既存利用者で**触ってはいけない領域**」だけ。技術判断は聞かない(既存スタック踏襲)。
+- **B2 — リサーチ(必要時のみ)**: 既存スタックは所与。今回の改良に新技術・規制・ドメイン知識が要るときだけ Stage B を限定実施。不要なら `03_RESEARCH.md` に「既存スタック踏襲・追加リサーチ不要」と1行(出典規律は同じ)。
+- **B3 — 改良の製品定義**: `04_PRODUCT.md` に今回**追加/改良する機能**を新規 `F-n` として追記し、導出マッピングで ⇄ AC を張る。
+- **B4 — ハーネス docs(Stage D と同じ書式)**:
+  - `00_GOAL.md` の North Star = **改良が効いた後のユーザー体験**を1シナリオで。Non-Goals に「今回触らない既存領域」を明記。
+  - `01_ACCEPTANCE_CRITERIA.md` = 改良の各項目を AC 化。**red-first 必須**: 改良 AC のプローブは**今の main で FAIL**すること(未実装なので自然に赤)。
+  - **回帰の守り**: 「既存の壊してはいけない挙動」は今 PASS なので**通常 AC にできない**(`start` は赤必須)。→ それらは **GOAL プローブの checks(present/absent)に畳み込む**か、`milestone audit-probes` で監視する。改良で壊すと goal-gate / audit が赤くする。
+  - probes は**実サーフェス**を `${DL_PORT}` で(serve は**既存の起動コマンド**。例: 既存の `npm run dev`/`npm start` を `--port ${DL_PORT}` で)。
+
+brownfield 特有の注意:
+- **既存ファイルを壊さない**。`dl init` は CLAUDE.md/.gitignore/settings.json を非破壊マージするが、`docs/00_GOAL.md` 等が既にあるなら**上書きしない**(手で確認)。
+- **ライトチェックは既存のテスト/型/ビルド**。`dl init` が package.json から推定して `dl.lock.json` に記録済み(`dl status` で確認、必要なら `--light-check` で上書き)。
+- **マージ先は既存の既定ブランチ**。`dl init` が現在ブランチを検出して `dl.lock.json` に記録済み。
+
+**Gate(brownfield)→D**: 02_CONTEXT/04_PRODUCT に既存の担保部分が起こされ、改良スコープがユーザー承認され、03_RESEARCH に判断(または「追加不要」)が残り、改良 AC が red-first を満たす見込み。満たしたら Stage D(ハーネス docs)へ。以降は greenfield と同じ。
 
 ## Stage A — ビジネスディスカバリー(会話のみ。技術の話題は禁止)
 
