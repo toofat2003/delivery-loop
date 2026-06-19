@@ -125,6 +125,14 @@ try {
   const m = /"verdict"\s*:\s*"([^"]+)"/.exec(output);
   if (m) verdict = m[1];
 }
+// Fallback: newer Codex companion renders only a Markdown report on stdout
+// (the structured "verdict" JSON goes to stderr). Match the rendered
+// "Verdict: <x>" line; take the LAST occurrence so intermediate placeholder
+// turns can never outrank the final verdict.
+if (!verdict) {
+  const md = [...output.matchAll(/^[ \t>]*Verdict:\s*([A-Za-z][\w-]*)/gm)];
+  if (md.length) verdict = md[md.length - 1][1].toLowerCase();
+}
 fs.writeFileSync(
   proofFile,
   JSON.stringify(

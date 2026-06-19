@@ -17,7 +17,9 @@
 #   MILESTONE_IMPLEMENT_EFFORT  default high
 set -euo pipefail
 
-ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+# Honor the project root the wrapper/shim exports; only fall back to a path
+# relative to this engine script when CLAUDE_PROJECT_DIR is unset (direct use).
+ROOT="${CLAUDE_PROJECT_DIR:-$(cd "$(dirname "$0")/../.." && pwd)}"
 COMP="$(ls -1 "$HOME"/.claude/plugins/cache/openai-codex/codex/*/scripts/codex-companion.mjs 2>/dev/null | sort -V | tail -1)"
 if [ -z "$COMP" ]; then
   echo "ERROR: Codex plugin (codex-companion.mjs) not found. Run /codex:setup." >&2
