@@ -15,7 +15,7 @@ const FEATURE_RESOLVE = path.join(HERE, "feature-resolve.mjs");
 
 function usage() {
   console.error(
-    "usage: issue-scheduler.mjs ready [--tier T0] [--k N] [--json] | next [--tier T0] | plan [--k N] [--json] | alloc <number> [--port P] [--json] | release <number> | run-round [--k N] [--json]"
+    "usage: issue-scheduler.mjs ready [--tier T0] [--tiers T0,T1] [--k N] [--json] | next [--tier T0] [--tiers T0,T1] | plan [--k N] [--json] | alloc <number> [--port P] [--json] | release <number> | run-round [--k N] [--json]"
   );
   process.exit(1);
 }
@@ -45,10 +45,14 @@ function normalizeCount(value, fallback) {
 }
 
 function parseArgs(args) {
-  const out = { tier: null, k: null, json: false, port: null, rest: [] };
+  const out = { tier: null, tiers: null, k: null, json: false, port: null, rest: [] };
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
     if (a === "--tier") out.tier = String(args[++i] || "").toUpperCase();
+    else if (a === "--tiers") out.tiers = String(args[++i] || "")
+      .split(",")
+      .map((tier) => tier.trim().toUpperCase())
+      .filter(Boolean);
     else if (a === "--k") out.k = normalizeCount(args[++i], 0);
     else if (a === "--json") out.json = true;
     else if (a === "--port") out.port = Number(args[++i]);
@@ -83,9 +87,14 @@ function readyIssues(opts = {}) {
   let ready = issues
     .filter((it) => it.loopReady)
     .filter((it) => (it.dependsOn || []).every((dep) => !openNumbers.has(Number(dep))))
-    .map((it) => ({ ...it, tier: tiers[String(it.number)] || null }))
-    .filter((it) => !opts.tier || it.tier?.tier === opts.tier)
-    .sort((a, b) => Number(a.number) - Number(b.number));
+    .map((it) => ({ ...it, tier: tiers[String(it.number)] || null }));
+  if (opts.tiers?.length) {
+    const allowed = new Set(opts.tiers);
+    ready = ready.filter((it) => allowed.has(it.tier?.tier));
+  } else if (opts.tier) {
+    ready = ready.filter((it) => it.tier?.tier === opts.tier);
+  }
+  ready = ready.sort((a, b) => Number(a.number) - Number(b.number));
   if (opts.k != null) ready = ready.slice(0, opts.k);
   return ready;
 }

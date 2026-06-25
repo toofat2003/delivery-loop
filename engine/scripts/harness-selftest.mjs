@@ -742,6 +742,49 @@ check(
 const closedAfterT2 = JSON.parse(read(".claude/state/feature-closed.json"));
 check("feature-mode T2: issue closed", closedAfterT2.includes(featureT2IssueNumber), JSON.stringify(closedAfterT2));
 
+// ── 15. feature-mode serial T0/T1 scheduler filter ─────────────────────────
+const serialBody = (outcome) =>
+  [
+    `- **Outcome**: ${outcome}`,
+    `- **Surface**: ${SURFACE}/serial-filter`,
+    "- **Falsifier**: the feature-mode serial tier filter selects the wrong issue",
+    "- **Evidence**: `node engine/scripts/issue-scheduler.mjs next --tiers T0,T1`",
+  ].join("\n");
+const serialT1IssueNumber = 901;
+const serialT2IssueNumber = 902;
+const serialTierEnv = {
+  HARNESS_TEST_ISSUES: JSON.stringify([
+    {
+      number: serialT1IssueNumber,
+      title: "Serial loop T1 auto-selectable change",
+      state: "open",
+      labels: ["area:serial-t1", "tier:1"],
+      body: serialBody("the serial FEATURE_LOOP_K=1 path can pick a T1 issue"),
+    },
+    {
+      number: serialT2IssueNumber,
+      title: "Serial loop leaves T2 for full milestone",
+      state: "open",
+      labels: ["area:serial-t2", "tier:2"],
+      body: serialBody("the serial FEATURE_LOOP_K=1 path leaves a T2 issue for the full milestone loop"),
+    },
+  ]),
+};
+r = run(["node", path.join(HERE, "issues.mjs"), "ingest", "--json"], { env: serialTierEnv });
+r = run(["node", path.join(HERE, "classify-tier.mjs"), "classify"], { env: serialTierEnv });
+const serialNextRun = run(["node", path.join(HERE, "issue-scheduler.mjs"), "next", "--tiers", "T0,T1"], { env: serialTierEnv });
+const serialT2ReadyRun = run(["node", path.join(HERE, "issue-scheduler.mjs"), "ready", "--tier", "T2", "--json"], { env: serialTierEnv });
+const serialT2Ready = parseJson(serialT2ReadyRun.out, []);
+check(
+  "feature-mode serial: next --tiers T0,T1 picks T1 and excludes T2",
+  serialNextRun.status === 0 &&
+    serialNextRun.out.trim() === String(serialT1IssueNumber) &&
+    serialNextRun.out.trim() !== String(serialT2IssueNumber) &&
+    serialT2ReadyRun.status === 0 &&
+    serialT2Ready.some((it) => Number(it.number) === serialT2IssueNumber),
+  `${serialNextRun.out}\n--- ready T2 ---\n${serialT2ReadyRun.out}`
+);
+
 // ── report ───────────────────────────────────────────────────────────────────
 const failed = results.filter((x) => !x.ok);
 console.log(`\nharness selftest: ${results.length - failed.length}/${results.length} checks passed${failed.length ? " — FAIL" : ""}`);

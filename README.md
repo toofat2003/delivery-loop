@@ -181,4 +181,4 @@ dl upgrade acme-clinic       # roll the product's engine pin forward — only if
 
 This package's `engine/` is the **canonical** harness. The original `delivery-loop-harness` repo keeps a
 vendored copy as a working example + self-test mother; `npm run drift` flags if the two diverge. After
-changing anything under `engine/`, run `npm run selftest` (full loop against a sandbox, 56 checks).
+changing anything under `engine/`, run `npm run selftest` (full loop against a sandbox, 57 checks).

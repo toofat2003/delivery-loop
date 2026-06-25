@@ -135,18 +135,24 @@ while true; do
     continue
   fi
 
-  if ! n="$(node "$ENGINE/issue-scheduler.mjs" next --tier T0)"; then
+  if ! n="$(node "$ENGINE/issue-scheduler.mjs" next --tiers T0,T1)"; then
     log "scheduler next failed"
     exit 1
   fi
   n="$(printf '%s' "$n" | tr -d '[:space:]')"
   if [ -z "$n" ]; then
+    t2_json="$(node "$ENGINE/issue-scheduler.mjs" ready --tier T2 --json 2>/dev/null || true)"
+    t2_count="$(printf '%s' "$t2_json" | node -e 'const fs=require("fs"); try { const doc=JSON.parse(fs.readFileSync(0,"utf8") || "[]"); console.log(Array.isArray(doc) ? doc.length : 0); } catch { console.log(0); }' 2>/dev/null || true)"
+    t2_count="${t2_count:-0}"
+    if [ "$t2_count" -gt 0 ] 2>/dev/null; then
+      log "$t2_count T2 issue(s) need the full milestone loop — resolve individually with: node \"$ENGINE/feature-resolve.mjs\" resolve <n> --tier T2"
+    fi
     log "no loop-ready T0 issues remain — draining done"
     exit 0
   fi
 
-  log "resolving #$n (T0)"
-  if node "$ENGINE/feature-resolve.mjs" resolve "$n" --tier T0; then
+  log "resolving #$n"
+  if node "$ENGINE/feature-resolve.mjs" resolve "$n"; then
     reap_codex_leak
     continue
   else
