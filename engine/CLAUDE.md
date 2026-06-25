@@ -67,4 +67,4 @@ milestone start <id> --goal AC-XXX      → DOC GATE (validate-docs) + RED-FIRST
 Env vars (see `harness.config.example.sh`): `MILESTONE_AI_DOCS` (default `docs`), `MILESTONE_PROBES_FILE` (default `.claude/acceptance-probes.json`) — overrides the acceptance-probes registry path, e.g. for a per-issue scoped registry in a worktree, `MILESTONE_MAIN_BRANCH` (`main`), `MILESTONE_BRANCH_PREFIX` (`feat/`), `MILESTONE_LIGHT_CHECK` (required), `MILESTONE_MERGE_MODE` (`auto`), `MILESTONE_STUCK_LIMIT` (10), `HARNESS_ENV_FILE` (credentials for probes only), `MILESTONE_REVIEW_CMD` (alternate reviewer), `MILESTONE_REVIEW_MODEL` (default `gpt-5.5`), `MILESTONE_IMPLEMENT_MODEL` / `MILESTONE_IMPLEMENT_EFFORT` (Codex implementer, default `gpt-5.5` / `high`).
 
 ## Maintaining the harness itself
-After changing anything under `.claude/scripts/`, run `node .claude/scripts/harness-selftest.mjs` (full loop against a sandbox product, 25 checks) and keep it green.
+After changing anything under `.claude/scripts/`, run `node .claude/scripts/harness-selftest.mjs` (full loop against a sandbox product, 56 checks — incl. feature-mode T0/T1/parallel/T2) and keep it green.

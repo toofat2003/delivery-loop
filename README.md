@@ -46,6 +46,45 @@ dl run my-existing-app      # red-first: the improvement's probe must fail on yo
 `.gitignore` lines, and writes wrappers only where they don't already exist. Your integration branch and
 light check (from `package.json` scripts) are detected into `dl.lock.json` and exported per-run.
 
+## Feature-add mode (Issue-driven)
+
+Once a product has launched, the bottleneck flips from "define done" to **throughput** — shipping many
+independent changes. Beside the 0→1 milestone loop, `dl` runs a second mode that pulls **Gitea Issues**
+and resolves them one at a time (in parallel where they don't conflict) until the open queue drains.
+
+```sh
+dl issues acme-clinic       # ingest open issues + classify each into a tier (read-only dashboard)
+dl features acme-clinic      # run the loop (T0 auto-resolve · merge · close · repeat); --bg detaches
+FEATURE_LOOP_K=3 dl features acme-clinic   # resolve up to 3 non-conflicting issues in parallel
+```
+
+An Issue is **loop-ready** only if its body is AC-shaped — the same four fields the harness uses —
+plus labels for routing:
+
+```text
+- **Outcome**:   observable end state (one sentence)
+- **Surface**:   real URL / artifact / CLI output
+- **Falsifier**: what makes it fail (true today = red-first)
+- **Evidence**:  how to check it
+Depends-on: #12, #14          # optional dependency edges (in the body)
+```
+
+Labels: `area:<x>` (cheap parallel-conflict filter), `tier:0|1|2` (optional human override of the
+classifier), `type:research` (surfaced but never auto-resolved — human review only).
+
+A Codex classifier routes each Issue to a **tier** (a human `tier:` label always wins):
+
+| Tier | When | Flow |
+|---|---|---|
+| **T0** quick | no new observable behaviour (refactor, dep bump, docs, already-covered bugfix) | implement → light-check → `audit-probes` (shipped probes stay green = regression contract) → merge → close |
+| **T1** light-probe | adds a new, falsifiable, local behaviour | scoped red-first probe → implement → live probe passes → 1 Codex review → merge → **promote** the probe into the product's AC + registry → close |
+| **T2** full loop | touches a contract / Non-Goal, or is ambiguous / high-risk | the full milestone machine (PLAN / BRANCH / GOAL gates, `replan` when an invariant changes) |
+
+done/not-done stays a **deterministic probe** decision; Codex only classifies and writes code. Parallel
+Issues each get an isolated git worktree + port; merges (and AC numbering) are serialized through one
+queue, so they can't collide. Triggerable as a skill — say "resolve the issues / run the feature loop on
+&lt;product&gt;". Full design + rationale: [`engine/docs/FEATURE_MODE.md`](engine/docs/FEATURE_MODE.md).
+
 ## Command reference
 
 `dl help` prints this list; `dl <command>` with bad/missing args prints that command's usage.
@@ -59,6 +98,8 @@ light check (from `package.json` scripts) are detected into `dl.lock.json` and e
 | `dl watch [--interval <s>]` | Live auto-refreshing dashboard (default 5s). |
 | `dl exec <name> -- <args...>` | Run the engine (`milestone.mjs`) against a product with its dir/port/secrets wired in. e.g. `dl exec acme -- status`, `-- validate-docs`, `-- probe AC-001`, `-- preflight`, `-- audit-probes`. |
 | `dl run <name> [--bg]` | Start the unattended milestone loop in the product's own tmux session (`dl-<name>`) on its own port. `--bg` detaches and logs to file. |
+| `dl issues <name>` | **Feature-add mode.** Ingest the product's open Gitea Issues (`tea`) and classify each into a tier (T0/T1/T2) — prints a dashboard (number · tier · area · ready · deps). Read-only triage. |
+| `dl features <name> [--bg]` | **Feature-add mode.** Run the Issue-driven loop: ingest → classify → resolve loop-ready Issues one-by-one (T0 auto), merge, close, until the open queue drains. `--bg` detaches; parallelism via `FEATURE_LOOP_K>1` (non-conflicting `area:` issues, serialized merges). See `engine/docs/FEATURE_MODE.md`. |
 | `dl stop <name>` | Ask the running loop to stop after the current turn. |
 | `dl logs <name> [--no-follow]` | Tail the loop log (`--no-follow` prints and exits). |
 | `dl attach <name>` | `tmux attach` to the product's loop session to watch/intervene live. |
@@ -132,7 +173,7 @@ dl upgrade acme-clinic       # roll the product's engine pin forward — only if
 |---|---|
 | `bin/dl.mjs` | the CLI (new / ls / status / exec / doctor) |
 | `engine/scripts/` | the loop: `milestone.mjs`, `acceptance-probe.mjs`, hooks, validators, selftest |
-| `engine/docs/`, `engine/templates/`, `engine/skills/` | protocol, authoring method, doc templates, the authoring + supervisor skills |
+| `engine/docs/`, `engine/templates/`, `engine/skills/` | protocol, authoring method, doc templates, the authoring / supervisor / feature-mode skills |
 | `scaffold/` | files written into a new product (`dl-shim.mjs`, `settings.json`) |
 | `scripts/check-engine-drift.mjs` | flags divergence between this (canonical) engine and the example repo |
 
@@ -140,4 +181,4 @@ dl upgrade acme-clinic       # roll the product's engine pin forward — only if
 
 This package's `engine/` is the **canonical** harness. The original `delivery-loop-harness` repo keeps a
 vendored copy as a working example + self-test mother; `npm run drift` flags if the two diverge. After
-changing anything under `engine/`, run `npm run selftest` (full loop against a sandbox, 29 checks).
+changing anything under `engine/`, run `npm run selftest` (full loop against a sandbox, 56 checks).
