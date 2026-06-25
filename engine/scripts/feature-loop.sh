@@ -110,6 +110,18 @@ while true; do
 
   run_node "ingesting issues" "$ENGINE/issues.mjs" ingest
   run_node "classifying tiers" "$ENGINE/classify-tier.mjs" classify
+  if ! run_node "closing completed decomposed parents" "$ENGINE/decompose.mjs" close-completed; then
+    log "decompose close-completed failed; continuing"
+  fi
+  log "decomposing ready T2 parents"
+  decomp_out="$(node "$ENGINE/decompose.mjs" decompose --json 2>>"$LOG" || true)"
+  decomp_created="$(printf '%s\n' "$decomp_out" | node -e 'const fs=require("fs"); try { const doc=JSON.parse(fs.readFileSync(0,"utf8") || "{}"); const n=Number(doc.created); console.log(Number.isFinite(n) ? n : 0); } catch { console.log(0); }' 2>/dev/null || true)"
+  decomp_created="${decomp_created:-0}"
+  if [ "$decomp_created" -gt 0 ] 2>/dev/null; then
+    log "decomposed ready T2 parent(s): created $decomp_created child issue(s); re-ingesting"
+    reap_codex_leak
+    continue
+  fi
 
   if [ "$FEATURE_LOOP_K" -gt 1 ]; then
     log "running feature round k=$FEATURE_LOOP_K"

@@ -78,7 +78,15 @@ A Codex classifier routes each Issue to a **tier** (a human `tier:` label always
 |---|---|---|
 | **T0** quick | no new observable behaviour (refactor, dep bump, docs, already-covered bugfix) | implement → light-check → `audit-probes` (shipped probes stay green = regression contract) → merge → close |
 | **T1** light-probe | adds a new, falsifiable, local behaviour | scoped red-first probe → implement → live probe passes → 1 Codex review → merge → **promote** the probe into the product's AC + registry → close |
-| **T2** full loop | touches a contract / Non-Goal, or is ambiguous / high-risk | the full milestone machine (PLAN / BRANCH / GOAL gates, `replan` when an invariant changes) |
+| **T2** full loop | touches a contract / Non-Goal, or is ambiguous / high-risk | first try to **decompose** into T1 children (see below); if irreducible, the full milestone machine (PLAN / BRANCH / GOAL gates, `replan` when an invariant changes) |
+
+**Decompose-before-resolve (T2 → T1).** Before paying for the heavy T2 loop, the loop asks a Codex
+decomposer to split a T2 into a *set* of independent T1 child issues — each its own falsifiable behaviour
+with a red-first probe — created as real Gitea sub-issues (`Parent: #N`), while the parent is **held**
+until its children all land, then auto-closed. A deterministic guard prevents gaming: the split is
+rejected (and the parent stays a real T2) unless it has ≥2 AC-shaped children, all tiers T0/T1, and **at
+least one T1** — so observable work can never be quietly flattened into ungated T0. A human `tier:` label
+always wins.
 
 done/not-done stays a **deterministic probe** decision; Codex only classifies and writes code. Parallel
 Issues each get an isolated git worktree + port; merges (and AC numbering) are serialized through one
@@ -181,4 +189,4 @@ dl upgrade acme-clinic       # roll the product's engine pin forward — only if
 
 This package's `engine/` is the **canonical** harness. The original `delivery-loop-harness` repo keeps a
 vendored copy as a working example + self-test mother; `npm run drift` flags if the two diverge. After
-changing anything under `engine/`, run `npm run selftest` (full loop against a sandbox, 57 checks).
+changing anything under `engine/`, run `npm run selftest` (full loop against a sandbox, 66 checks).

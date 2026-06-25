@@ -41,8 +41,18 @@ hand-edit `.claude/state/**` (the harness blocks it) — act through `dl` and th
   review → merge → **promote** the probe into the product's `acceptance-probes.json` + a ticked AC in
   `01_ACCEPTANCE_CRITERIA.md` (+ `04_PRODUCT` mapping) → close. The shipped behaviour is now a permanent
   regression contract.
-- **T2** full loop — the existing milestone machine (PLAN → BRANCH → GOAL gates, `replan` if it changes a
-  Non-Goal / invariant). The AC is ticked only after its live probe passes post-merge.
+- **T2** full loop — first the loop tries to **decompose** it (below); only an irreducible T2 runs the
+  existing milestone machine (PLAN → BRANCH → GOAL gates, `replan` if it changes a Non-Goal / invariant).
+  The AC is ticked only after its live probe passes post-merge.
+
+## Decompose (T2 → T1)
+Before a T2 pays the heavy loop, a Codex decomposer tries to split it into a set of independent **T1**
+children (each a falsifiable behaviour with its own probe), created as real Gitea sub-issues
+(`Parent: #N`). The parent is **held** (excluded from scheduling) until all children close, then
+auto-closed. A deterministic guard blocks gaming: the split is rejected — and the parent stays a real
+T2 — unless it has ≥2 AC-shaped children, every tier is T0/T1, and **at least one is T1**. So observable
+work is never quietly flattened to ungated T0. When you explain a result, a `decomposed` parent's real
+delivery is its children's promoted probes. Children appear on the next ingest and resolve as T1.
 
 ## Rules
 - "Done" is a **probe** fact, never a claim — an Issue is resolved only when its tier's checks passed

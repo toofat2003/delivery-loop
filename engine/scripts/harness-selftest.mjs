@@ -785,6 +785,345 @@ check(
   `${serialNextRun.out}\n--- ready T2 ---\n${serialT2ReadyRun.out}`
 );
 
+// ── 16. feature-mode T2 decomposition planning ─────────────────────────────
+function resetDecomposeState() {
+  for (const rel of [".claude/state/decompositions.json", ".claude/state/feature-created-issues.json"]) {
+    fs.rmSync(path.join(sandbox, rel), { force: true });
+  }
+}
+
+const decomposeParentNumber = 960;
+const decomposeParentBody = [
+  "- **Outcome**: the reports area shows summary and export controls",
+  `- **Surface**: ${SURFACE}/reports`,
+  "- **Falsifier**: the reports area has no summary or export controls",
+  "- **Evidence**: `node .claude/scripts/acceptance-probe.mjs GOAL`",
+].join("\n");
+const decomposeParentIssue = {
+  number: decomposeParentNumber,
+  title: "Add reports summary and export controls",
+  state: "open",
+  labels: ["area:reports", "tier:2"],
+  body: decomposeParentBody,
+};
+const decomposeEnv = (proposal) => ({
+  HARNESS_TEST_ISSUES: JSON.stringify([decomposeParentIssue]),
+  HARNESS_TEST_DECOMP: JSON.stringify({ [decomposeParentNumber]: proposal }),
+});
+const t1Child = (title, area, outcome, falsifier) => ({
+  title,
+  area,
+  tier: "T1",
+  ac: {
+    outcome,
+    surface: `${SURFACE}/reports`,
+    falsifier,
+    evidence: "`node .claude/scripts/acceptance-probe.mjs GOAL`",
+  },
+  dependsOn: [],
+});
+const t0Child = (title, area) => ({
+  title,
+  area,
+  tier: "T0",
+  ac: {
+    outcome: "the reports internals remain behaviorally unchanged after prep work",
+    surface: `${SURFACE}/reports`,
+    falsifier: "existing report behavior changes during prep work",
+    evidence: "`node .claude/scripts/milestone.mjs audit-probes`",
+  },
+  dependsOn: [],
+});
+
+resetDecomposeState();
+const acceptDecomposeEnv = decomposeEnv({
+  decomposable: true,
+  reason: "summary and export are independent observable report behaviors",
+  children: [
+    t1Child("Add report summary panel", "reports-summary", "the reports area shows a summary panel", "the summary panel is absent"),
+    t1Child("Add report export control", "reports-export", "the reports area shows an export control", "the export control is absent"),
+  ],
+});
+r = run(["node", path.join(HERE, "issues.mjs"), "ingest", "--json"], { env: acceptDecomposeEnv });
+r = run(["node", path.join(HERE, "classify-tier.mjs"), "classify"], { env: acceptDecomposeEnv });
+const acceptDecomposeTiered = JSON.parse(read(".claude/state/issue-tiers.json"));
+const acceptDecomposeRun = run(["node", path.join(HERE, "decompose.mjs"), "decompose"], { env: acceptDecomposeEnv });
+const acceptDecompositions = JSON.parse(read(".claude/state/decompositions.json"));
+const acceptCreated = JSON.parse(read(".claude/state/feature-created-issues.json"));
+check(
+  "decompose: T2 splits into T1 children",
+  acceptDecomposeRun.status === 0 &&
+    acceptDecomposeTiered.tiers[String(decomposeParentNumber)]?.tier === "T2" &&
+    acceptDecompositions[String(decomposeParentNumber)]?.children?.length === 2 &&
+    acceptCreated.length === 2 &&
+    acceptCreated.every(
+      (it) =>
+        it.parent === decomposeParentNumber &&
+        it.labels?.includes("tier:1") &&
+        /Parent:\s*#960/.test(it.body || "") &&
+        /\*\*Outcome\*\*:/.test(it.body || "") &&
+        /\*\*Surface\*\*:/.test(it.body || "") &&
+        /\*\*Falsifier\*\*:/.test(it.body || "") &&
+        /\*\*Evidence\*\*:/.test(it.body || "")
+    ),
+  `${acceptDecomposeRun.out}\n--- decompositions ---\n${JSON.stringify(acceptDecompositions, null, 2)}\n--- created ---\n${JSON.stringify(acceptCreated, null, 2)}`
+);
+
+resetDecomposeState();
+const allT0DecomposeEnv = decomposeEnv({
+  decomposable: true,
+  reason: "bad split that hides observable work in prep",
+  children: [t0Child("Prepare report summary internals", "reports-summary"), t0Child("Prepare report export internals", "reports-export")],
+});
+r = run(["node", path.join(HERE, "issues.mjs"), "ingest", "--json"], { env: allT0DecomposeEnv });
+r = run(["node", path.join(HERE, "classify-tier.mjs"), "classify"], { env: allT0DecomposeEnv });
+const allT0PlanRun = run(["node", path.join(HERE, "decompose.mjs"), "plan", "--json"], { env: allT0DecomposeEnv });
+const allT0Plan = parseJson(allT0PlanRun.out, []);
+check(
+  "decompose: all-T0 split is rejected (no gutting)",
+  allT0PlanRun.status === 0 &&
+    allT0Plan[0]?.accepted === false &&
+    /anti-gut|missing T1/i.test(allT0Plan[0]?.reason || "") &&
+    !fs.existsSync(path.join(sandbox, ".claude/state/feature-created-issues.json")) &&
+    !fs.existsSync(path.join(sandbox, ".claude/state/decompositions.json")),
+  `${allT0PlanRun.out}\n--- created exists ---\n${fs.existsSync(path.join(sandbox, ".claude/state/feature-created-issues.json"))}`
+);
+
+resetDecomposeState();
+const nonDecomposeEnv = decomposeEnv({ decomposable: false, reason: "atomic contract change", children: [] });
+r = run(["node", path.join(HERE, "issues.mjs"), "ingest", "--json"], { env: nonDecomposeEnv });
+r = run(["node", path.join(HERE, "classify-tier.mjs"), "classify"], { env: nonDecomposeEnv });
+const nonDecomposeTiered = JSON.parse(read(".claude/state/issue-tiers.json"));
+const nonDecomposePlanRun = run(["node", path.join(HERE, "decompose.mjs"), "plan", "--json"], { env: nonDecomposeEnv });
+const nonDecomposeRun = run(["node", path.join(HERE, "decompose.mjs"), "decompose"], { env: nonDecomposeEnv });
+const nonDecomposePlan = parseJson(nonDecomposePlanRun.out, []);
+check(
+  "decompose: non-decomposable T2 falls back",
+  nonDecomposePlanRun.status === 0 &&
+    nonDecomposeRun.status === 0 &&
+    nonDecomposePlan[0]?.decomposable === false &&
+    nonDecomposePlan[0]?.accepted === false &&
+    nonDecomposeTiered.tiers[String(decomposeParentNumber)]?.tier === "T2" &&
+    !fs.existsSync(path.join(sandbox, ".claude/state/feature-created-issues.json")) &&
+    !fs.existsSync(path.join(sandbox, ".claude/state/decompositions.json")),
+  `${nonDecomposePlanRun.out}\n--- decompose ---\n${nonDecomposeRun.out}`
+);
+
+// ── 17. feature-mode decomposed parent lifecycle ───────────────────────────
+resetDecomposeState();
+fs.rmSync(path.join(sandbox, ".claude/state/feature-closed.json"), { force: true });
+const lifecycleParentNumber = 970;
+const lifecycleChildA = 971;
+const lifecycleChildB = 972;
+write(
+  ".claude/state/decompositions.json",
+  JSON.stringify(
+    {
+      [lifecycleParentNumber]: {
+        children: [lifecycleChildA, lifecycleChildB],
+        at: "2026-01-01T00:00:00.000Z",
+        source: "test",
+        seen: [],
+      },
+    },
+    null,
+    2
+  ) + "\n"
+);
+const lifecycleBody = (outcome, surfacePath = "decompose-lifecycle") =>
+  [
+    `- **Outcome**: ${outcome}`,
+    `- **Surface**: ${SURFACE}/${surfacePath}`,
+    "- **Falsifier**: the decomposed parent lifecycle closes or schedules the wrong issue",
+    "- **Evidence**: `node engine/scripts/decompose.mjs close-completed`",
+  ].join("\n");
+const lifecycleParent = {
+  number: lifecycleParentNumber,
+  title: "Parent held until decomposed children finish",
+  state: "open",
+  labels: ["area:lifecycle", "tier:2"],
+  body: lifecycleBody("the decomposed parent is held until all observed children close"),
+};
+const lifecycleChildren = [
+  {
+    number: lifecycleChildA,
+    title: "Lifecycle child A",
+    state: "open",
+    labels: ["area:lifecycle-a", "tier:1"],
+    body: lifecycleBody("child A completes observable lifecycle work", "decompose-lifecycle/a"),
+  },
+  {
+    number: lifecycleChildB,
+    title: "Lifecycle child B",
+    state: "open",
+    labels: ["area:lifecycle-b", "tier:1"],
+    body: lifecycleBody("child B completes observable lifecycle work", "decompose-lifecycle/b"),
+  },
+];
+const lifecycleOpenEnv = { HARNESS_TEST_ISSUES: JSON.stringify([lifecycleParent, ...lifecycleChildren]) };
+r = run(["node", path.join(HERE, "issues.mjs"), "ingest", "--json"], { env: lifecycleOpenEnv });
+r = run(["node", path.join(HERE, "classify-tier.mjs"), "classify"], { env: lifecycleOpenEnv });
+const lifecycleReadyRun = run(["node", path.join(HERE, "issue-scheduler.mjs"), "ready", "--json"], { env: lifecycleOpenEnv });
+const lifecycleReady = parseJson(lifecycleReadyRun.out, []);
+check(
+  "decompose: held parent is excluded from scheduling",
+  lifecycleReadyRun.status === 0 &&
+    !lifecycleReady.some((it) => Number(it.number) === lifecycleParentNumber) &&
+    lifecycleReady.some((it) => Number(it.number) === lifecycleChildA) &&
+    lifecycleReady.some((it) => Number(it.number) === lifecycleChildB),
+  lifecycleReadyRun.out
+);
+const lifecycleHoldRun = run(["node", path.join(HERE, "decompose.mjs"), "close-completed"], { env: lifecycleOpenEnv });
+const lifecycleSeenWhileOpen = parseJson(read(".claude/state/decompositions.json"), {});
+const lifecycleSeenSet = new Set((lifecycleSeenWhileOpen[String(lifecycleParentNumber)]?.seen || []).map(Number));
+const lifecycleClosedWhileOpen = fs.existsSync(path.join(sandbox, ".claude/state/feature-closed.json"))
+  ? parseJson(read(".claude/state/feature-closed.json"), [])
+  : [];
+check(
+  "decompose: close-completed holds while children open",
+  lifecycleHoldRun.status === 0 &&
+    !lifecycleClosedWhileOpen.includes(lifecycleParentNumber) &&
+    lifecycleSeenSet.has(lifecycleChildA) &&
+    lifecycleSeenSet.has(lifecycleChildB),
+  `${lifecycleHoldRun.out}\n--- decompositions ---\n${JSON.stringify(lifecycleSeenWhileOpen, null, 2)}\n--- closed ---\n${JSON.stringify(lifecycleClosedWhileOpen)}`
+);
+const lifecycleClosedEnv = { HARNESS_TEST_ISSUES: JSON.stringify([lifecycleParent]) };
+r = run(["node", path.join(HERE, "issues.mjs"), "ingest", "--json"], { env: lifecycleClosedEnv });
+const lifecycleCloseRun = run(["node", path.join(HERE, "decompose.mjs"), "close-completed"], { env: lifecycleClosedEnv });
+const lifecycleClosedSink = parseJson(read(".claude/state/feature-closed.json"), []);
+const lifecycleAfterClose = parseJson(read(".claude/state/decompositions.json"), {});
+check(
+  "decompose: parent auto-closes when children done",
+  lifecycleCloseRun.status === 0 &&
+    lifecycleClosedSink.includes(lifecycleParentNumber) &&
+    !Object.prototype.hasOwnProperty.call(lifecycleAfterClose, String(lifecycleParentNumber)),
+  `${lifecycleCloseRun.out}\n--- decompositions ---\n${JSON.stringify(lifecycleAfterClose, null, 2)}\n--- closed ---\n${JSON.stringify(lifecycleClosedSink)}`
+);
+
+// ── 18. decompose JSON summary (serve-free) ────────────────────────────────
+resetDecomposeState();
+const jsonDecomposeParentNumber = 980;
+const jsonDecomposeBody = [
+  "- **Outcome**: the serve-free reporting workflow exposes summary and export behaviors",
+  "- **Surface**: docs://serve-free/reports",
+  "- **Falsifier**: summary and export behaviors are not represented as child work",
+  "- **Evidence**: `node engine/scripts/decompose.mjs decompose --json`",
+].join("\n");
+const jsonDecomposeEnv = {
+  HARNESS_TEST_ISSUES: JSON.stringify([
+    {
+      number: jsonDecomposeParentNumber,
+      title: "Serve-free split for reporting workflow",
+      state: "open",
+      labels: ["area:serve-free", "tier:2"],
+      body: jsonDecomposeBody,
+    },
+  ]),
+  HARNESS_TEST_DECOMP: JSON.stringify({
+    [jsonDecomposeParentNumber]: {
+      decomposable: true,
+      reason: "summary and export are separate observable behaviors",
+      children: [
+        t1Child("Serve-free report summary", "serve-free-summary", "the reporting workflow exposes a summary behavior", "the summary behavior is absent"),
+        t1Child("Serve-free report export", "serve-free-export", "the reporting workflow exposes an export behavior", "the export behavior is absent"),
+      ],
+    },
+  }),
+};
+r = run(["node", path.join(HERE, "issues.mjs"), "ingest", "--json"], { env: jsonDecomposeEnv });
+r = run(["node", path.join(HERE, "classify-tier.mjs"), "classify"], { env: jsonDecomposeEnv });
+const jsonDecomposeRun = run(["node", path.join(HERE, "decompose.mjs"), "decompose", "--json"], { env: jsonDecomposeEnv });
+const jsonDecomposeSummary = parseJson(jsonDecomposeRun.out, {});
+check(
+  "decompose: decompose --json reports created child count",
+  jsonDecomposeRun.status === 0 &&
+    jsonDecomposeSummary.created === 2 &&
+    Array.isArray(jsonDecomposeSummary.decomposed) &&
+    jsonDecomposeSummary.decomposed.includes(jsonDecomposeParentNumber),
+  jsonDecomposeRun.out
+);
+
+// ── 19. close-completed prunes stale parent from same-cycle issues ─────────
+resetDecomposeState();
+fs.rmSync(path.join(sandbox, ".claude/state/feature-closed.json"), { force: true });
+const staleCloseParentNumber = 500;
+const staleCloseChildA = 501;
+const staleCloseChildB = 502;
+write(
+  ".claude/state/decompositions.json",
+  JSON.stringify(
+    {
+      [staleCloseParentNumber]: {
+        children: [staleCloseChildA, staleCloseChildB],
+        at: "2026-01-01T00:00:00.000Z",
+        source: "test",
+        seen: [staleCloseChildA, staleCloseChildB],
+      },
+    },
+    null,
+    2
+  ) + "\n"
+);
+const staleCloseParentBody = [
+  "- **Outcome**: the same-cycle close-completed pass removes the stale parent from issues state",
+  "- **Surface**: docs://serve-free/decompose-close-completed",
+  "- **Falsifier**: the closed parent remains eligible for decomposition in the same loop cycle",
+  "- **Evidence**: `node engine/scripts/decompose.mjs close-completed`",
+].join("\n");
+const staleCloseParentIssue = {
+  number: staleCloseParentNumber,
+  title: "Closed parent should not be decomposed again",
+  state: "open",
+  labels: ["area:stale-close", "tier:2"],
+  body: staleCloseParentBody,
+};
+const staleCloseEnv = {
+  HARNESS_TEST_ISSUES: JSON.stringify([staleCloseParentIssue]),
+  HARNESS_TEST_DECOMP: JSON.stringify({
+    [staleCloseParentNumber]: {
+      decomposable: true,
+      reason: "this proposal should only run if the stale parent was not pruned",
+      children: [
+        t1Child("Stale close child A", "stale-close-a", "stale child A would be created", "stale child A is absent"),
+        t1Child("Stale close child B", "stale-close-b", "stale child B would be created", "stale child B is absent"),
+      ],
+    },
+  }),
+};
+r = run(["node", path.join(HERE, "issues.mjs"), "ingest", "--json"], { env: staleCloseEnv });
+r = run(["node", path.join(HERE, "classify-tier.mjs"), "classify"], { env: staleCloseEnv });
+const staleCloseRun = run(["node", path.join(HERE, "decompose.mjs"), "close-completed"], { env: staleCloseEnv });
+const staleCloseClosed = fs.existsSync(path.join(sandbox, ".claude/state/feature-closed.json"))
+  ? parseJson(read(".claude/state/feature-closed.json"), [])
+  : [];
+const staleCloseDecompositions = parseJson(read(".claude/state/decompositions.json"), {});
+const staleCloseIssues = parseJson(read(".claude/state/issues.json"), { issues: [] });
+const staleCloseParentInIssues = Array.isArray(staleCloseIssues.issues)
+  ? staleCloseIssues.issues.some((it) => Number(it.number) === staleCloseParentNumber)
+  : false;
+check(
+  "decompose: close-completed removes the closed parent from issues.json",
+  staleCloseRun.status === 0 &&
+    staleCloseClosed.includes(staleCloseParentNumber) &&
+    Object.keys(staleCloseDecompositions).length === 0 &&
+    !staleCloseParentInIssues,
+  `${staleCloseRun.out}\n--- issues ---\n${JSON.stringify(staleCloseIssues, null, 2)}\n--- decompositions ---\n${JSON.stringify(staleCloseDecompositions, null, 2)}\n--- closed ---\n${JSON.stringify(staleCloseClosed)}`
+);
+const staleNoRedecomposeRun = run(["node", path.join(HERE, "decompose.mjs"), "decompose", "--json"], { env: staleCloseEnv });
+const staleNoRedecomposeSummary = parseJson(staleNoRedecomposeRun.out, {});
+const staleNoRedecomposeCreated = fs.existsSync(path.join(sandbox, ".claude/state/feature-created-issues.json"))
+  ? parseJson(read(".claude/state/feature-created-issues.json"), [])
+  : [];
+check(
+  "decompose: a just-closed parent is not re-decomposed",
+  staleNoRedecomposeRun.status === 0 &&
+    staleNoRedecomposeSummary.created === 0 &&
+    Array.isArray(staleNoRedecomposeSummary.decomposed) &&
+    staleNoRedecomposeSummary.decomposed.length === 0 &&
+    staleNoRedecomposeCreated.length === 0,
+  `${staleNoRedecomposeRun.out}\n--- created ---\n${JSON.stringify(staleNoRedecomposeCreated, null, 2)}`
+);
+
 // ── report ───────────────────────────────────────────────────────────────────
 const failed = results.filter((x) => !x.ok);
 console.log(`\nharness selftest: ${results.length - failed.length}/${results.length} checks passed${failed.length ? " — FAIL" : ""}`);

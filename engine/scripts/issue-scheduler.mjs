@@ -9,6 +9,7 @@ const PROJECT_DIR = process.env.CLAUDE_PROJECT_DIR || process.cwd();
 const STATE_DIR = path.join(PROJECT_DIR, ".claude", "state");
 const ISSUES_FILE = path.join(STATE_DIR, "issues.json");
 const TIERS_FILE = path.join(STATE_DIR, "issue-tiers.json");
+const DECOMP_FILE = path.join(STATE_DIR, "decompositions.json");
 const ALLOC_FILE = path.join(STATE_DIR, "feature-worktrees.json");
 const WORKTREES_DIR = path.join(PROJECT_DIR, ".claude", "worktrees");
 const FEATURE_RESOLVE = path.join(HERE, "feature-resolve.mjs");
@@ -26,6 +27,10 @@ function readJson(file, fallback) {
   } catch {
     return fallback;
   }
+}
+
+function objectDoc(value, fallback = {}) {
+  return value && typeof value === "object" && !Array.isArray(value) ? value : fallback;
 }
 
 function ensureStateDir() {
@@ -70,7 +75,7 @@ function loadState() {
 
 function loadAllocations() {
   const doc = readJson(ALLOC_FILE, {});
-  return doc && typeof doc === "object" && !Array.isArray(doc) ? doc : {};
+  return objectDoc(doc, {});
 }
 
 function saveAllocations(allocations) {
@@ -84,8 +89,10 @@ function isOpen(issue) {
 function readyIssues(opts = {}) {
   const { issues, tiers } = loadState();
   const openNumbers = new Set(issues.filter(isOpen).map((it) => Number(it.number)));
+  const heldParents = new Set(Object.keys(objectDoc(readJson(DECOMP_FILE, {}), {})).map(Number).filter(Number.isFinite));
   let ready = issues
     .filter((it) => it.loopReady)
+    .filter((it) => !heldParents.has(Number(it.number)))
     .filter((it) => (it.dependsOn || []).every((dep) => !openNumbers.has(Number(dep))))
     .map((it) => ({ ...it, tier: tiers[String(it.number)] || null }));
   if (opts.tiers?.length) {
@@ -148,7 +155,7 @@ function nextFreePort(used, base = portBase()) {
 
 function planRows(opts) {
   const k = opts.k == null ? normalizeCount(process.env.FEATURE_LOOP_K || 1, 1) : opts.k;
-  const ready = readyIssues({ tier: opts.tier });
+  const ready = readyIssues({ tier: opts.tier, tiers: opts.tiers });
   const selected = [];
   const areas = new Set();
   for (const issue of ready) {
@@ -395,7 +402,7 @@ function printSummary(summary, opts) {
 }
 
 async function runRound(opts) {
-  const rows = planRows(opts);
+  const rows = planRows({ ...opts, tier: null, tiers: ["T0", "T1"] });
   const summary = { planned: rows, worked: [], merged: [], failed: [] };
   if (!rows.length) {
     if (opts.json) printSummary(summary, opts);
