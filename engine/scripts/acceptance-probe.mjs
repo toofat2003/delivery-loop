@@ -29,7 +29,9 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 // reads the PRODUCT's registry + state even when the engine lives elsewhere
 // (shared-engine layout). Falls back to 2-up for the vendored layout.
 const PROJECT_DIR = process.env.CLAUDE_PROJECT_DIR || path.resolve(HERE, "../..");
-const REGISTRY = path.join(PROJECT_DIR, ".claude", "acceptance-probes.json");
+const REGISTRY = process.env.MILESTONE_PROBES_FILE
+  ? path.resolve(process.env.MILESTONE_PROBES_FILE)
+  : path.join(PROJECT_DIR, ".claude", "acceptance-probes.json");
 const STATE_DIR = path.join(PROJECT_DIR, ".claude", "state");
 const SERVED_PROOF_FILE = path.join(STATE_DIR, "served-proof.json");
 const MILESTONE_FILE = path.join(STATE_DIR, "milestone.json");

@@ -53,6 +53,9 @@ export const AI_DOCS = process.env.MILESTONE_AI_DOCS || "docs";
 export const PLANS_DIR = process.env.MILESTONE_PLANS_DIR || "docs/plans";
 export const HANDOFF_REL = `${AI_DOCS}/07_HANDOFF.md`;
 export const ACCEPTANCE_REL = `${AI_DOCS}/01_ACCEPTANCE_CRITERIA.md`;
+const PROBES_REL = process.env.MILESTONE_PROBES_FILE
+  ? path.relative(PROJECT_DIR, path.resolve(process.env.MILESTONE_PROBES_FILE))
+  : ".claude/acceptance-probes.json";
 
 // Branch naming + integration target.
 const BRANCH_PREFIX = process.env.MILESTONE_BRANCH_PREFIX || "feat/";
@@ -285,7 +288,7 @@ function humanRecoveryAllowed(envName) {
 const SPEC_RELS = () => [
   `${AI_DOCS}/00_GOAL.md`,
   ACCEPTANCE_REL,
-  ".claude/acceptance-probes.json",
+  PROBES_REL,
 ];
 
 function specSnapshot() {
@@ -648,7 +651,7 @@ function recordServedProof(ac, evidence, kind = "manual") {
 // falsifier (old behaviour) absent.
 function hasRegisteredProbe(ac) {
   try {
-    const reg = JSON.parse(fs.readFileSync(path.join(PROJECT_DIR, ".claude", "acceptance-probes.json"), "utf8"));
+    const reg = JSON.parse(fs.readFileSync(path.join(PROJECT_DIR, PROBES_REL), "utf8"));
     return Object.prototype.hasOwnProperty.call(reg, ac);
   } catch {
     return false;

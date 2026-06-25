@@ -16,7 +16,9 @@ const AI_DOCS = process.env.MILESTONE_AI_DOCS || "docs";
 const ACCEPTANCE_REL = `${AI_DOCS}/01_ACCEPTANCE_CRITERIA.md`;
 const GOAL_REL = `${AI_DOCS}/00_GOAL.md`;
 const PRODUCT_REL = `${AI_DOCS}/04_PRODUCT.md`;
-const REGISTRY_REL = ".claude/acceptance-probes.json";
+const REGISTRY_REL = process.env.MILESTONE_PROBES_FILE
+  ? path.relative(PROJECT_DIR, path.resolve(process.env.MILESTONE_PROBES_FILE))
+  : ".claude/acceptance-probes.json";
 
 const AC_LINE = /^- \[([ xX])\]\s+\*\*(AC-\d+)\b([^*]*)\*\*/;
 const FIELD_RE = (name) => new RegExp(`^\\s*-\\s*\\*\\*${name}\\*\\*\\s*:\\s*(.+?)\\s*$`, "im");

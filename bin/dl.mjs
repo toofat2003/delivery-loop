@@ -30,8 +30,16 @@ const PORT_BASE = Number(process.env.DL_PORT_BASE || 4300);
 
 // Wrappers generated into each product's .claude/scripts so the canonical
 // `node .claude/scripts/<x>` commands keep working against the shared engine.
-const JS_WRAPPERS = ["milestone.mjs", "acceptance-probe.mjs", "validate-harness-docs.mjs"];
-const SH_WRAPPERS = ["codex-review.sh", "codex-implement.sh", "interactive-loop.sh"];
+const JS_WRAPPERS = [
+  "milestone.mjs",
+  "acceptance-probe.mjs",
+  "validate-harness-docs.mjs",
+  "issues.mjs",
+  "classify-tier.mjs",
+  "issue-scheduler.mjs",
+  "feature-resolve.mjs",
+];
+const SH_WRAPPERS = ["codex-review.sh", "codex-implement.sh", "interactive-loop.sh", "feature-loop.sh"];
 
 const c = {
   dim: (s) => `\x1b[2m${s}\x1b[0m`,
@@ -646,6 +654,65 @@ function cmdRun(args) {
   process.exit(res.status == null ? 1 : res.status);
 }
 
+function cmdFeatures(args) {
+  const name = args._[0];
+  if (!name) die("usage: dl features <name> [--bg]");
+  const reg = readRegistry();
+  const p = reg.products[name];
+  if (!p) die(`unknown product: ${name}`);
+  const loop = path.join(p.enginePath, "scripts/feature-loop.sh");
+  if (!fs.existsSync(loop)) die(`engine feature-loop.sh not found: ${loop}`);
+  const log = path.join(p.path, ".claude/state/feature-loop.log");
+  const stop = path.join(p.path, ".claude/state/feature-loop.stop");
+  const tmux = `dlf-${name}`;
+  const env = {
+    ...loopEnv(p),
+    FEATURE_LOOP_CWD: p.path,
+    FEATURE_LOOP_LOG: log,
+    FEATURE_LOOP_TMUX: tmux,
+  };
+
+  if (args.bg) {
+    fs.mkdirSync(path.dirname(log), { recursive: true });
+    const out = fs.openSync(log, "a");
+    const ch = spawn("bash", [loop], { cwd: p.path, env, detached: true, stdio: ["ignore", out, out] });
+    ch.unref();
+    process.stdout.write(
+      c.green(`✓ ${name} feature loop started in background`) + ` (pid ${ch.pid}, tmux ${tmux})\n` +
+        `  tail -f ${log} to watch\n  touch ${stop} to stop\n`
+    );
+    return;
+  }
+  process.stdout.write(c.dim(`running ${name} feature loop in foreground (Ctrl-C to stop; tmux ${tmux})\n`));
+  const res = spawnSync("bash", [loop], { cwd: p.path, env, stdio: "inherit" });
+  process.exit(res.status == null ? 1 : res.status);
+}
+
+function cmdIssues(args) {
+  const name = args._[0];
+  if (!name) die("usage: dl issues <name>");
+  const reg = readRegistry();
+  const p = reg.products[name];
+  if (!p) die(`unknown product: ${name}`);
+  const env = loopEnv(p);
+  const steps = [
+    ["ingest open issues", path.join(p.enginePath, "scripts/issues.mjs"), ["ingest"]],
+    ["classify tiers", path.join(p.enginePath, "scripts/classify-tier.mjs"), ["classify"]],
+    ["ready issue dashboard", path.join(p.enginePath, "scripts/issue-scheduler.mjs"), ["ready"]],
+  ];
+
+  for (let i = 0; i < steps.length; i++) {
+    const [label, script, stepArgs] = steps[i];
+    process.stdout.write(c.bold(`\n${label}\n`));
+    const res = spawnSync("node", [script, ...stepArgs], { cwd: p.path, env, stdio: "inherit" });
+    if (res.status !== 0) {
+      const status = res.status == null ? 1 : res.status;
+      if (i === 0) process.exit(status);
+      process.stdout.write(c.yellow(`warning: ${label} failed with exit ${status}\n`));
+    }
+  }
+}
+
 function cmdStop(args) {
   const name = args._[0];
   if (!name) die("usage: dl stop <name>");
@@ -757,6 +824,8 @@ function cmdHelp() {
       "  dl watch [--interval <s>]                    live auto-refreshing dashboard\n" +
       "  dl exec <name> -- <args...>                  run the engine (milestone) against a product\n" +
       "  dl run <name> [--bg]                         start the unattended loop (own tmux + port)\n" +
+      "  dl features <name> [--bg]                    run the feature-add loop (Issue-driven, T0 auto-resolve)\n" +
+      "  dl issues <name>                             ingest + classify open issues (tier dashboard)\n" +
       "  dl stop <name>                               ask the loop to stop after the current turn\n" +
       "  dl logs <name> [--no-follow]                 tail the loop log\n" +
       "  dl attach <name>                             tmux attach to the product's loop session\n" +
@@ -798,6 +867,8 @@ switch (cmd) {
   case "status": cmdStatus(args); break;
   case "exec": cmdExec(args); break;
   case "run": cmdRun(args); break;
+  case "features": cmdFeatures(args); break;
+  case "issues": cmdIssues(args); break;
   case "stop": cmdStop(args); break;
   case "logs": cmdLogs(args); break;
   case "attach": cmdAttach(args); break;
