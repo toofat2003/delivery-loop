@@ -44,6 +44,10 @@ Start from `templates/00_GOAL.md`. North Star は **04_PRODUCT の Journey 1 を
 - `present`/`absent` の needle は **04_PRODUCT の画面一覧**から: 4文字以上、ASCII の data-testid 推奨、本質的で安定した文字列。`…`/`...`/TBD/山括弧をフィールド値に残さない。
 - `script` プローブは実ブラウザ・ピクセル比較・多段フロー・数値測定(品質バー由来のAC)用: `HARNESS_PROBE_SURFACE=<surface>` + シナリオ固有のマーカー(数値入り推奨。例 `DESIGN_PROGRESS_VISIBLE_MS=12000`)。可能なら宣言的 checks[] を併設(ハーネス実行なので偽装不能)。
 - 第2バリアントを Scope に書いた場合、GOAL プローブの checks/scriptPassRegex がそのマーカー(または `variants=2`)を含むこと。
+- **`visualVerify`(インタラクション AC 必須)** — AC の Outcome がユーザー操作を含む場合(クリック・アップロード・フォーム送信・ドラッグ等)、`visualVerify` フィールドを追加する。これは決定論的プローブ(Layer 1)とは別コンテクストの QA エージェントが実ブラウザを操作してジャーニーを歩く Layer 2 検証。`checks[]` だけでは「UI要素が存在するが操作しても何も起きない」を検出できない。
+  - `journey`: ユーザーが行う操作を自然言語で順番に記述する配列。各ステップは「何をして、何が起きるべきか」を1文で。
+  - `tooling`: `"browser-use"`(Web アプリ、デフォルト）/ `"computer-use"`（ネイティブアプリ）/ カスタムコマンド。
+  - 実行: `engine/scripts/visual-verify.sh AC-XXX` または `milestone visual-verify`。branch-ok ゲートが visualVerify 定義のある AC に対して proof を要求する。
 
 ## Step 4 — validate, then let the harness prove the probes can fail
 

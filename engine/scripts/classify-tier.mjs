@@ -5,11 +5,41 @@ import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
+const TIMEOUT_EXEC = path.join(HERE, "timeout-exec.mjs");
 const PROJECT_DIR = process.env.CLAUDE_PROJECT_DIR || process.cwd();
 const STATE_DIR = path.join(PROJECT_DIR, ".claude", "state");
 const ISSUES_FILE = path.join(STATE_DIR, "issues.json");
 const TIERS_FILE = path.join(STATE_DIR, "issue-tiers.json");
 const PROMPT_FILE = path.join(HERE, "..", "prompts", "classify-tier.md");
+
+function timedSpawnSync(cmd, args, opts = {}) {
+  const { timeout, input, ...rest } = opts;
+  if (!timeout) return spawnSync(cmd, args, { ...rest, input });
+  const wrapperArgs = [TIMEOUT_EXEC, String(timeout)];
+  let inputFile;
+  if (input != null) {
+    inputFile = path.join(
+      process.env.TMPDIR || "/tmp",
+      `classify-input-${process.pid}-${Date.now()}.tmp`
+    );
+    fs.writeFileSync(inputFile, input);
+    wrapperArgs.push("--input", inputFile);
+  }
+  wrapperArgs.push("--", cmd, ...args);
+  try {
+    const res = spawnSync("node", wrapperArgs, { ...rest, timeout: timeout + 5000 });
+    const exitCode = res.status ?? 1;
+    return {
+      status: exitCode === 124 ? null : exitCode,
+      stdout: res.stdout ?? "",
+      stderr: res.stderr ?? "",
+      signal: exitCode === 124 ? "SIGKILL" : res.signal,
+      error: exitCode === 124 ? new Error(`timed out after ${timeout}ms`) : res.error,
+    };
+  } finally {
+    if (inputFile) try { fs.unlinkSync(inputFile); } catch {}
+  }
+}
 
 function ensureStateDir() {
   fs.mkdirSync(STATE_DIR, { recursive: true });
@@ -156,7 +186,7 @@ function codexTier(issue) {
     if (!comp) return null;
     const pluginRoot = path.resolve(path.dirname(comp), "..");
     const model = process.env.MILESTONE_CLASSIFY_MODEL || "gpt-5.5";
-    const res = spawnSync(
+    const res = timedSpawnSync(
       "node",
       [comp, "task", "--model", model, "--effort", "low", "--cwd", PROJECT_DIR, issuePrompt(issue)],
       {

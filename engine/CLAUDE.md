@@ -32,8 +32,13 @@ milestone start <id> --goal AC-XXX      → DOC GATE (validate-docs) + RED-FIRST
                   plans remain yours — the implementer must not author its own checks.
   ③ PROBE       : milestone probe AC-XXX — the harness starts the Surface itself (`serve`),
                   asserts Outcome present AND Falsifier absent, tears it down.
+  ③½ VISUAL VERIFY : milestone visual-verify — a SEPARATE QA agent (zero implementation
+                  context) opens a real browser, walks the AC's visualVerify.journey
+                  steps, reports pass/fail. Required when the probe has a `visualVerify`
+                  field; branch-ok blocks without its proof.
   ④ BRANCH GATE : milestone branch-review → codex-review.sh --scope branch. `branch-ok` needs the
-                  approve proof and RE-RUNS the AC probe live.
+                  approve proof, RE-RUNS the AC probe live, AND requires visual-verify
+                  proof (when defined).
   ⑤ MERGE       : milestone merge → squash to main (gh PR, or local when no remote).
                   The AC is ticked ONLY if its probe re-passes against post-merge main.
   ⑥ GOAL GATE   : all AC [x] → milestone goal-review re-runs every checked AC probe + GOAL;

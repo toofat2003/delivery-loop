@@ -5,6 +5,7 @@ import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
+const TIMEOUT_EXEC = path.join(HERE, "timeout-exec.mjs");
 const PROJECT_DIR = process.env.CLAUDE_PROJECT_DIR || process.cwd();
 const STATE_DIR = path.join(PROJECT_DIR, ".claude", "state");
 const ISSUES_FILE = path.join(STATE_DIR, "issues.json");
@@ -13,6 +14,39 @@ const DECOMP_FILE = path.join(STATE_DIR, "decompositions.json");
 const CREATED_FILE = path.join(STATE_DIR, "feature-created-issues.json");
 const CLOSED_FILE = path.join(STATE_DIR, "feature-closed.json");
 const PROMPT_FILE = path.join(HERE, "..", "prompts", "decompose.md");
+
+// spawnSync({ timeout }) only sends SIGTERM to the direct child — if it catches
+// the signal or has grandchildren, spawnSync blocks forever.  This helper routes
+// through timeout-exec.mjs which spawns in a dedicated process group and sends
+// SIGKILL to the whole group on timeout.
+function timedSpawnSync(cmd, args, opts = {}) {
+  const { timeout, input, ...rest } = opts;
+  if (!timeout) return spawnSync(cmd, args, { ...rest, input });
+  const wrapperArgs = [TIMEOUT_EXEC, String(timeout)];
+  let inputFile;
+  if (input != null) {
+    inputFile = path.join(
+      process.env.TMPDIR || "/tmp",
+      `decompose-input-${process.pid}-${Date.now()}.tmp`
+    );
+    fs.writeFileSync(inputFile, input);
+    wrapperArgs.push("--input", inputFile);
+  }
+  wrapperArgs.push("--", cmd, ...args);
+  try {
+    const res = spawnSync("node", wrapperArgs, { ...rest, timeout: timeout + 5000 });
+    const exitCode = res.status ?? 1;
+    return {
+      status: exitCode === 124 ? null : exitCode,
+      stdout: res.stdout ?? "",
+      stderr: res.stderr ?? "",
+      signal: exitCode === 124 ? "SIGKILL" : res.signal,
+      error: exitCode === 124 ? new Error(`timed out after ${timeout}ms`) : res.error,
+    };
+  } finally {
+    if (inputFile) try { fs.unlinkSync(inputFile); } catch {}
+  }
+}
 const AC_FIELDS = ["outcome", "surface", "falsifier", "evidence"];
 
 function ensureStateDir() {
@@ -153,7 +187,7 @@ function testProposal(issue) {
 
 function commandProposal(issue) {
   if (!process.env.MILESTONE_DECOMPOSE_CMD) return null;
-  const res = spawnSync("/bin/sh", ["-c", process.env.MILESTONE_DECOMPOSE_CMD], {
+  const res = timedSpawnSync("/bin/sh", ["-c", process.env.MILESTONE_DECOMPOSE_CMD], {
     cwd: PROJECT_DIR,
     env: { ...process.env, CLAUDE_PROJECT_DIR: PROJECT_DIR },
     input: JSON.stringify(issue),
@@ -198,7 +232,7 @@ function codexProposal(issue) {
     if (!comp) return null;
     const pluginRoot = path.resolve(path.dirname(comp), "..");
     const model = process.env.MILESTONE_DECOMPOSE_MODEL || process.env.MILESTONE_CLASSIFY_MODEL || "gpt-5.5";
-    const res = spawnSync(
+    const res = timedSpawnSync(
       "node",
       [comp, "task", "--model", model, "--effort", "low", "--cwd", PROJECT_DIR, issuePrompt(issue)],
       {

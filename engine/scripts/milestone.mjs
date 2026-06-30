@@ -36,6 +36,8 @@ const SESSION_FILE = path.join(STATE_DIR, "session.json");
 const PRECOMMIT_FILE = path.join(STATE_DIR, "precommit-ok.json"); // light-check marker
 const REVIEW_PROOF_FILE = path.join(STATE_DIR, "codex-review-proof.json"); // minted by codex-review.sh on approve
 const SERVED_PROOF_FILE = path.join(STATE_DIR, "served-proof.json"); // per-AC live/served-surface attestation required before an AC box may be ticked
+const VISUAL_VERIFY_PROOF_FILE = path.join(STATE_DIR, "visual-verify-proof.json"); // minted by visual-verify.sh
+const VISUAL_VERIFY_SCRIPT = path.join(__dirname, "visual-verify.sh");
 const GOAL_ACHIEVED_FILE = path.join(STATE_DIR, "GOAL_ACHIEVED.md");
 const AUTO_LOOP_DONE_FILE = path.join(STATE_DIR, "auto-loop.done"); // touch → supervisor stops
 const NEEDS_HUMAN_FILE = path.join(STATE_DIR, "needs-human.md"); // written when the loop is stuck → supervisor pauses + notifies
@@ -230,6 +232,57 @@ function clearReviewProof() {
     fs.unlinkSync(REVIEW_PROOF_FILE);
   } catch {
     /* already gone */
+  }
+}
+
+// ── Visual-verify proof helpers ──────────────────────────────────────
+function readVisualVerifyProof() {
+  try {
+    return JSON.parse(fs.readFileSync(VISUAL_VERIFY_PROOF_FILE, "utf8"));
+  } catch {
+    return null;
+  }
+}
+
+function clearVisualVerifyProof() {
+  try {
+    fs.unlinkSync(VISUAL_VERIFY_PROOF_FILE);
+  } catch {
+    /* already gone */
+  }
+}
+
+function acHasVisualVerify(goalRef) {
+  try {
+    const probesFile = path.join(PROJECT_DIR, PROBES_REL);
+    const reg = JSON.parse(fs.readFileSync(probesFile, "utf8"));
+    const spec = reg[goalRef] || reg[goalRef.toUpperCase()];
+    return !!(spec && spec.visualVerify);
+  } catch {
+    return false;
+  }
+}
+
+function requireVisualVerifyProof(ac, context) {
+  if (!acHasVisualVerify(ac)) return;
+  if (humanRecoveryAllowed("MILESTONE_ALLOW_NO_VISUAL_VERIFY")) {
+    console.log(`${context}: MILESTONE_ALLOW_NO_VISUAL_VERIFY=1 permits skipping visual verification.`);
+    return;
+  }
+  const proof = readVisualVerifyProof();
+  if (!proof) {
+    throw new Error(
+      `${context} blocked: no visual-verify proof on record for ${ac}. Run: engine/scripts/visual-verify.sh ${ac}`
+    );
+  }
+  if (proof.ac !== ac && proof.ac !== ac.toUpperCase()) {
+    throw new Error(`${context} blocked: visual-verify proof is for ${proof.ac}, need ${ac}.`);
+  }
+  if (proof.verdict !== "pass") {
+    throw new Error(`${context} blocked: visual-verify verdict is "${proof.verdict || "unknown"}", need "pass". The QA agent found the journey does not complete successfully.`);
+  }
+  if ((proof.rc ?? 1) !== 0) {
+    throw new Error(`${context} blocked: visual-verify exited ${proof.rc}.`);
   }
 }
 
@@ -799,7 +852,7 @@ export function nextAction(phase) {
     case "implementing":
       return "Implement in small commits. Before EACH commit: /milestone commit (validate-docs + MILESTONE_LIGHT_CHECK) → it writes precommit-ok → then `git commit`. When the milestone scope is fully built, run the BRANCH gate: /milestone branch-review.";
     case "branch_review":
-      return "Whole branch is under FULL adversarial-review (branch vs main). Fix every finding (back in implementing) until Codex returns OK. Commits are FROZEN; merge to main is BLOCKED.";
+      return "Whole branch is under FULL adversarial-review (branch vs main). Fix every finding (back in implementing) until Codex returns OK. If the AC has visualVerify, run /milestone visual-verify BEFORE branch-ok. Commits are FROZEN; merge to main is BLOCKED.";
     case "branch_approved":
       return "Branch review OK and active AC probe re-passed. Land it: /milestone merge (push + gh PR + squash-merge to main, tick the AC if complete, then cut the next branch). Merge gate is OPEN.";
     case "merging":
@@ -854,6 +907,9 @@ export function summary() {
     if (m.specHashes) flags.push("spec FROZEN (replan to change docs/probes)");
     if (m.probeRedAt) flags.push(`probe red-first ✓ (${m.probeRedAt})`);
     if (m.stuck) flags.push(`stuck ${m.stuck}/${STUCK_LIMIT}`);
+    const vvProof = readVisualVerifyProof();
+    if (vvProof) flags.push(`visual-verify: ${vvProof.verdict || "?"} (${vvProof.ac || "?"})`);
+    else if (m.goalRef && acHasVisualVerify(m.goalRef)) flags.push("visual-verify: PENDING");
     if (flags.length) lines.push(`Guards: ${flags.join("  |  ")}`);
   }
   if (fs.existsSync(NEEDS_HUMAN_FILE)) {
@@ -872,6 +928,7 @@ export function summary() {
   lines.push(
     "Gates: no implement before plan_approved; small commits need validate-docs + light-check; " +
       "plan/branch/goal OK need Codex approve proof; AC/GOAL done needs live probes; " +
+      "branch-ok requires visual-verify pass (when visualVerify defined in probe); " +
       "MERGE TO MAIN is HARD-BLOCKED until branch_approved."
   );
   return lines.join("\n");
@@ -1435,6 +1492,38 @@ function main() {
       clearPrecommit();
       console.log("precommit-ok cleared");
       break;
+    case "visual-verify": {
+      const m = readMilestone();
+      if (!m.goalRef) {
+        console.error("visual-verify requires an active milestone with --goal AC-XXX");
+        process.exit(1);
+      }
+      if (!acHasVisualVerify(m.goalRef)) {
+        console.log(`visual-verify: no visualVerify field for ${m.goalRef} — skipping (not required)`);
+        break;
+      }
+      clearVisualVerifyProof();
+      console.log(`▶ visual-verify: spawning QA agent for ${m.goalRef}…`);
+      const vvRes = spawnSync("/bin/bash", [VISUAL_VERIFY_SCRIPT, m.goalRef], {
+        cwd: PROJECT_DIR,
+        stdio: "inherit",
+        env: { ...process.env, CLAUDE_PROJECT_DIR: PROJECT_DIR },
+      });
+      if (vvRes.status !== 0) {
+        console.error(`⛔ visual-verify FAILED for ${m.goalRef} (exit ${vvRes.status})`);
+        bumpStuck(`visual-verify failed for ${m.goalRef}`);
+        process.exit(2);
+      }
+      const vvProof = readVisualVerifyProof();
+      if (!vvProof || vvProof.verdict !== "pass") {
+        console.error(`⛔ visual-verify verdict is "${vvProof?.verdict || "unknown"}" — QA agent found the journey does not complete.`);
+        bumpStuck(`visual-verify verdict: ${vvProof?.verdict || "unknown"}`);
+        process.exit(2);
+      }
+      resetStuck();
+      console.log(`✅ visual-verify PASSED for ${m.goalRef}`);
+      break;
+    }
     case "branch-review":
       {
         const m = readMilestone();
@@ -1451,6 +1540,7 @@ function main() {
       }
       clearPrecommit(); // freeze: no stale light-check carries into the branch gate
       clearReviewProof();
+      clearVisualVerifyProof();
       setMilestonePhase("branch_review");
       console.log(summary());
       break;
@@ -1461,6 +1551,7 @@ function main() {
         requireSpecFrozen("branch-ok");
         requireReviewProof("branch", "branch-ok");
         requireActiveGoalProbe("branch-ok");
+        requireVisualVerifyProof(m.goalRef, "branch-ok");
       } catch (e) {
         console.error(e.message);
         bumpStuck(`branch-ok rejected: ${e.message.split("\n")[0]}`);
