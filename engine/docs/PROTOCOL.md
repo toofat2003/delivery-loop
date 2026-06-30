@@ -31,8 +31,11 @@ milestone start <id> --goal AC-XXX     # DOC GATE (validate-docs) + RED-FIRST (t
                 MILESTONE_LIGHT_CHECK → precommit-ok bound to the exact tree)
   PROBE         milestone probe AC-XXX — the harness BRINGS THE SURFACE UP ITSELF (probe `serve`),
                 asserts Outcome present AND Falsifier absent, tears it down
+  VISUAL VERIFY milestone visual-verify — a SEPARATE QA agent (no implementation context) opens a
+                real browser, walks the user journey defined in visualVerify.journey, reports pass/fail.
+                Required when the AC probe has a visualVerify field; branch-ok blocks without it.
   BRANCH GATE   milestone branch-review → codex-review.sh --scope branch --base main → approve proof;
-                branch-ok re-runs the AC probe live
+                branch-ok re-runs the AC probe live AND requires visual-verify proof (when defined)
   MERGE         milestone merge → squash to main (gh PR, or local merge when no remote);
                 the AC is ticked ONLY if its probe re-passes live against post-merge main
   GOAL GATE     when all AC [x]: milestone goal-review re-runs EVERY checked AC probe + GOAL probe;
@@ -40,8 +43,9 @@ milestone start <id> --goal AC-XXX     # DOC GATE (validate-docs) + RED-FIRST (t
 ```
 
 State of truth lives under `.claude/state/` (gitignored): `milestone.json`,
-`precommit-ok.json`, `served-proof.json`, `codex-review-proof.json`. Backlog of
-truth = the AC checkboxes in `docs/01_ACCEPTANCE_CRITERIA.md`.
+`precommit-ok.json`, `served-proof.json`, `codex-review-proof.json`,
+`visual-verify-proof.json`. Backlog of truth = the AC checkboxes in
+`docs/01_ACCEPTANCE_CRITERIA.md`.
 
 ### Gates the harness enforces (each is mechanical, not advisory)
 
@@ -50,6 +54,7 @@ truth = the AC checkboxes in `docs/01_ACCEPTANCE_CRITERIA.md`.
 - **SPEC FREEZE** — from `plan-ok` to merge, the spec files' hashes must not change. Weakened needles, reworded ACs, or edited serve/scripts are caught at the next commit/gate. `replan` is the sanctioned path back.
 - **PLAN GATE / BRANCH GATE / GOAL GATE** — `plan-ok`/`branch-ok`/`goal-ok` require `.claude/state/codex-review-proof.json` with `verdict=approve`, the right `kind`, and the SAME git snapshot (tree hash + HEAD). Any change after the review invalidates the proof.
 - **LIGHT CHECK** — `milestone commit` runs validate-docs + spec-freeze + `MILESTONE_LIGHT_CHECK` and writes a marker bound to the exact tree; the Bash hook blocks `git commit` without a fresh marker.
+- **VISUAL VERIFY** — when an AC probe has a `visualVerify` field, `branch-ok` requires a `visual-verify-proof.json` with `verdict=pass` for that AC. A separate QA agent (no implementation context) opens a real browser, walks the journey steps, and reports whether each step succeeds. This is Layer 2 verification: it catches "the button is there but does nothing" failures that declarative `checks[]` cannot detect. Run via `milestone visual-verify` or `engine/scripts/visual-verify.sh AC-XXX`. The proof is cleared when `branch-review` starts.
 - **PROBE = TICK** — `tick-ac`, merge auto-tick, `branch-ok`, and the goal gate all RE-RUN probes live. Stored or hand-written proofs are never trusted; `kind=probe` proofs are minted only by `acceptance-probe.mjs` after it verified the surface.
 - **MERGE GATE** — the PreToolUse hook blocks `gh pr merge` / `git push …main` unless phase is `branch_approved` with a snapshot-bound approve proof and an intact spec freeze. (The hook stays cheap by design — hooks have timeouts and a timed-out hook fails open; the heavy live probe re-runs live in `branch-ok`/`merge`/tick.)
 - **TAMPER GUARD** — the hook blocks Write/Edit and Bash redirects into `.claude/state/**`: gate evidence is minted by the harness, never written by the agent. It also blocks `git reset --hard`, broad `rm -rf`, and friends.

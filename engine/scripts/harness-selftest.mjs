@@ -116,7 +116,7 @@ function mintProof(kind) {
 }
 
 // ── sandbox setup ────────────────────────────────────────────────────────────
-for (const f of ["milestone.mjs", "acceptance-probe.mjs", "validate-harness-docs.mjs", "hook-git-gate.mjs"]) {
+for (const f of ["milestone.mjs", "acceptance-probe.mjs", "validate-harness-docs.mjs", "hook-git-gate.mjs", "visual-verify.sh", "cdp-collector.mjs", "devtools-report.mjs", "timeout-exec.mjs", "decompose.mjs"]) {
   write(path.join(".claude/scripts", f), fs.readFileSync(path.join(HERE, f), "utf8"));
 }
 write(
@@ -306,6 +306,79 @@ r = git("status", "--porcelain", "--", "docs/01_ACCEPTANCE_CRITERIA.md");
 check("the reopen was committed by the harness", r.status === 0 && !r.out.trim());
 write("content.html", "<h1>Hello Dashboard</h1>\n");
 
+// ── 8½. visual-verify gate ───────────────────────────────────────────────────
+// Add a visualVerify field to AC-001 and verify the gate blocks/passes correctly.
+{
+  // Regress product so red-first can pass
+  write("content.html", "<h1>UNDER CONSTRUCTION placeholder</h1>\n");
+  // Reopen AC-001 for a second milestone with visualVerify
+  const acDoc = read("docs/01_ACCEPTANCE_CRITERIA.md");
+  if (/\[x\]/.test(acDoc)) {
+    write("docs/01_ACCEPTANCE_CRITERIA.md", acDoc.replace("[x]", "[ ]"));
+  }
+  // Add visualVerify to AC-001 probe
+  const probesWithVV = JSON.parse(read(".claude/acceptance-probes.json"));
+  probesWithVV["AC-001"].visualVerify = {
+    journey: ["Open the home page", "Confirm the Hello Dashboard heading is visible"],
+    tooling: "browser-use",
+  };
+  write(".claude/acceptance-probes.json", JSON.stringify(probesWithVV, null, 2) + "\n");
+  git("add", "-A");
+  git("commit", "-m", "add visualVerify to AC-001 probe + regress for red-first");
+
+  r = ms("start", "ac-001-vv", "--goal", "AC-001");
+  check("start succeeds for visual-verify milestone", r.status === 0, r.out);
+  ms("review-plan");
+  mintProof("plan");
+  ms("plan-ok");
+  ms("implement");
+  write("content.html", "<h1>Hello Dashboard</h1>\n");
+  r = ms("commit");
+  git("add", "-A");
+  git("commit", "-m", "ac-001-vv: restore heading for visual-verify test");
+  r = ms("probe", "AC-001");
+  check("probe PASSES before visual-verify test", r.status === 0, r.out);
+
+  ms("branch-review");
+  mintProof("branch");
+
+  // branch-ok should BLOCK because visual-verify proof is missing
+  r = ms("branch-ok");
+  check("branch-ok BLOCKS when visualVerify is defined but proof is missing", r.status === 2 && /visual-verify/.test(r.out), r.out);
+
+  // Mint a visual-verify proof with verdict=fail → should still block
+  write(
+    ".claude/state/visual-verify-proof.json",
+    JSON.stringify({ at: new Date().toISOString(), ac: "AC-001", kind: "visual-verify", rc: 0, verdict: "fail", treeHash: treeHash(), head: headSha(), branch: "", engine: "selftest", outputTail: "" }, null, 2) + "\n"
+  );
+  r = ms("branch-ok");
+  check("branch-ok BLOCKS when visual-verify verdict is fail", r.status === 2 && /visual-verify/.test(r.out), r.out);
+
+  // Mint a visual-verify proof with verdict=pass → should proceed
+  write(
+    ".claude/state/visual-verify-proof.json",
+    JSON.stringify({ at: new Date().toISOString(), ac: "AC-001", kind: "visual-verify", rc: 0, verdict: "pass", treeHash: treeHash(), head: headSha(), branch: "", engine: "selftest", outputTail: "" }, null, 2) + "\n"
+  );
+  r = ms("branch-ok");
+  check("branch-ok PASSES when visual-verify proof has verdict=pass", r.status === 0 && JSON.parse(read(".claude/state/milestone.json")).phase === "branch_approved", r.out);
+
+  // Merge and clean up
+  r = ms("merge");
+  check("merge succeeds after visual-verify gate", r.status === 0, r.out);
+
+  // Remove visualVerify for subsequent tests
+  delete probesWithVV["AC-001"].visualVerify;
+  write(".claude/acceptance-probes.json", JSON.stringify(probesWithVV, null, 2) + "\n");
+  git("add", "-A");
+  git("commit", "-m", "remove visualVerify after test");
+}
+
+// Also test: visual-verify CLI command skips gracefully when no visualVerify field
+{
+  r = ms("visual-verify");
+  check("visual-verify skips gracefully when no visualVerify field in probe", r.status === 0 && /skipping|not required/.test(r.out), r.out);
+}
+
 // ── 9. state-tamper hook ─────────────────────────────────────────────────────
 const hook = (payload) =>
   run(["node", path.join(sandbox, ".claude/scripts/hook-git-gate.mjs")], { input: JSON.stringify(payload) });
@@ -326,6 +399,64 @@ const altProbes = path.join(sandbox, ".claude/probes-alt.json");
 fs.copyFileSync(path.join(sandbox, ".claude/acceptance-probes.json"), altProbes);
 r = run(["node", path.join(sandbox, ".claude/scripts/milestone.mjs"), "probe", "GOAL"], { env: { MILESTONE_PROBES_FILE: altProbes } });
 check("MILESTONE_PROBES_FILE override is honored by the probe runner", r.status === 0, r.out);
+
+// ── 9½. unformatted issues become loop-ready via AC synthesis ──────────────
+{
+  const messyIssues = [
+    { number: 800, title: "ボタンが反応しない", state: "open", labels: [], body: "トップページのアップロードボタンを押しても何も起きない" },
+    { number: 801, title: "Add dark mode", state: "open", labels: ["area:ui"], body: "" },
+    { number: 802, title: "Fix crash on upload", state: "open", labels: ["type:research"], body: "needs investigation" },
+  ];
+  const messyEnv = { HARNESS_TEST_ISSUES: JSON.stringify(messyIssues) };
+  const ir = run(["node", path.join(HERE, "issues.mjs"), "ingest", "--json"], { env: messyEnv });
+  const mi = JSON.parse(read(".claude/state/issues.json"));
+  const i800 = mi.issues.find((it) => it.number === 800);
+  const i801 = mi.issues.find((it) => it.number === 801);
+  const i802 = mi.issues.find((it) => it.number === 802);
+  check(
+    "unformatted issue: loopReady with synthesized AC",
+    ir.status === 0 &&
+      i800?.loopReady === true &&
+      i800?.acSource === "synthesized" &&
+      i800?.ac?.outcome === "ボタンが反応しない" &&
+      !!i800?.ac?.surface &&
+      !!i800?.ac?.falsifier,
+    `${ir.out}\ni800=${JSON.stringify(i800, null, 2)}`
+  );
+  check(
+    "empty-body issue: loopReady with synthesized AC from title",
+    i801?.loopReady === true &&
+      i801?.acSource === "synthesized" &&
+      i801?.ac?.outcome === "Add dark mode",
+    `i801=${JSON.stringify(i801, null, 2)}`
+  );
+  check(
+    "research issue: still excluded from loop",
+    i802?.loopReady === false &&
+      /research/.test(i802?.rejectReason || ""),
+    `i802=${JSON.stringify(i802, null, 2)}`
+  );
+  const cr = run(["node", path.join(HERE, "classify-tier.mjs"), "classify"], { env: messyEnv });
+  const mt = JSON.parse(read(".claude/state/issue-tiers.json"));
+  check(
+    "unformatted issues get classified (not filtered out)",
+    cr.status === 0 &&
+      mt.tiers["800"]?.tier != null &&
+      mt.tiers["801"]?.tier != null &&
+      mt.tiers["802"] == null,
+    `tiers=${JSON.stringify(mt.tiers, null, 2)}`
+  );
+  const sr = run(["node", path.join(HERE, "issue-scheduler.mjs"), "ready", "--json"], { env: messyEnv });
+  let readyList = [];
+  try { readyList = JSON.parse(sr.out.trim().split("\n").pop()); } catch { try { readyList = JSON.parse(sr.out); } catch { /* */ } }
+  check(
+    "unformatted issues appear in scheduler ready list",
+    sr.status === 0 &&
+      readyList.some((it) => it.number === 800) &&
+      readyList.some((it) => it.number === 801),
+    sr.out
+  );
+}
 
 // ── 10. feature-mode T0 ─────────────────────────────────────────────────────
 const featureIssueNumber = 410;
@@ -784,6 +915,34 @@ check(
     serialT2Ready.some((it) => Number(it.number) === serialT2IssueNumber),
   `${serialNextRun.out}\n--- ready T2 ---\n${serialT2ReadyRun.out}`
 );
+
+// ── 15½. timeout-exec reliably kills hanging children ─────────────────────────
+{
+  // Spawn a process that ignores SIGTERM (simulates the Codex companion hang).
+  // timeout-exec.mjs must kill it via SIGKILL to the process group.
+  const hangScript = `process.on("SIGTERM",()=>{});setInterval(()=>{},9999)`;
+  const te = run(
+    ["node", path.join(".claude/scripts", "timeout-exec.mjs"), "2000", "--", "node", "-e", hangScript],
+    { env: {}, timeout: 15000 }
+  );
+  check(
+    "timeout-exec kills SIGTERM-immune child within timeout",
+    te.status === 124,
+    `expected exit 124 (timeout), got ${te.status}; out: ${te.out}`
+  );
+}
+{
+  // A well-behaved child that exits quickly should pass through its exit code.
+  const te = run(
+    ["node", path.join(".claude/scripts", "timeout-exec.mjs"), "5000", "--", "node", "-e", "process.exit(42)"],
+    { env: {} }
+  );
+  check(
+    "timeout-exec passes through child exit code",
+    te.status === 42,
+    `expected exit 42, got ${te.status}`
+  );
+}
 
 // ── 16. feature-mode T2 decomposition planning ─────────────────────────────
 function resetDecomposeState() {

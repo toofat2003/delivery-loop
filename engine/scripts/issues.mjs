@@ -64,6 +64,25 @@ function dependsOn(body) {
   return deps;
 }
 
+function defaultSurface() {
+  return process.env.DL_DEFAULT_SURFACE || "http://localhost:${DL_PORT:-3000}";
+}
+
+function synthesizeAC(title, body) {
+  const surface = defaultSurface();
+  const outcome = title || "the described change is implemented";
+  const raw = `${title}\n${body}`.trim();
+  const falsifier = raw
+    ? `the behavior described in "${title}" is not present`
+    : "the product shows no change";
+  return {
+    outcome,
+    surface,
+    falsifier,
+    evidence: "`node .claude/scripts/acceptance-probe.mjs GOAL`",
+  };
+}
+
 function parseIssue(raw) {
   const labels = normalizeLabels(raw.labels || raw.labels_list || raw.label_names);
   const body = String(raw.body || raw.description || raw.content || "");
@@ -71,24 +90,35 @@ function parseIssue(raw) {
   const tierRaw = labels.find((l) => /^tier:\d+$/i.test(l))?.replace(/^tier:/i, "");
   const tierLabel = tierRaw == null ? null : Number(tierRaw);
   const type = labels.find((l) => /^type:/i.test(l))?.replace(/^type:/i, "") || null;
-  const ac = {
+  const title = String(raw.title || raw.name || raw.summary || "").trim();
+  const parsed = {
     outcome: field(body, "Outcome"),
     surface: field(body, "Surface"),
     falsifier: field(body, "Falsifier"),
     evidence: field(body, "Evidence"),
   };
-  const missing = Object.entries(ac).find(([, value]) => !value)?.[0] || null;
-  let loopReady = !missing && type !== "research";
+  const missing = Object.entries(parsed).find(([, value]) => !value)?.[0] || null;
+  let acSource = "parsed";
+  let ac = parsed;
+  if (missing) {
+    const synth = synthesizeAC(title, body);
+    ac = {
+      outcome: parsed.outcome || synth.outcome,
+      surface: parsed.surface || synth.surface,
+      falsifier: parsed.falsifier || synth.falsifier,
+      evidence: parsed.evidence || synth.evidence,
+    };
+    acSource = "synthesized";
+  }
+  let loopReady = type !== "research";
   let rejectReason = null;
   if (type === "research") {
     loopReady = false;
     rejectReason = "research issue — human review only";
-  } else if (missing) {
-    rejectReason = `not AC-shaped: missing ${missing}`;
   }
   return {
     number: Number(raw.number ?? raw.id ?? raw.index),
-    title: String(raw.title || raw.name || raw.summary || "").trim(),
+    title,
     state: String(raw.state || raw.status || "open").toLowerCase(),
     labels,
     area,
@@ -96,6 +126,7 @@ function parseIssue(raw) {
     type,
     dependsOn: dependsOn(body),
     ac,
+    acSource,
     loopReady,
     rejectReason,
   };
@@ -118,14 +149,15 @@ function loadSourceIssues() {
 
 function formatTable(doc) {
   const rows = doc.issues || [];
-  const lines = ["#  tier area       ready deps       title"];
+  const lines = ["#  tier area       ready ac    deps       title"];
   for (const it of rows) {
     const ready = it.loopReady ? "yes" : "no";
     const tier = it.tierLabel == null ? "-" : `T${it.tierLabel}`;
     const deps = it.dependsOn?.length ? it.dependsOn.map((n) => `#${n}`).join(",") : "-";
-    const title = it.loopReady ? it.title : `${it.title} (${it.rejectReason})`;
+    const acTag = it.acSource === "synthesized" ? "synth" : "spec";
+    const suffix = it.loopReady ? "" : ` (${it.rejectReason})`;
     lines.push(
-      `${String(it.number).padEnd(3)} ${tier.padEnd(4)} ${String(it.area || "-").padEnd(10)} ${ready.padEnd(5)} ${deps.padEnd(10)} ${title}`
+      `${String(it.number).padEnd(3)} ${tier.padEnd(4)} ${String(it.area || "-").padEnd(10)} ${ready.padEnd(5)} ${acTag.padEnd(5)} ${deps.padEnd(10)} ${it.title}${suffix}`
     );
   }
   return `${lines.join("\n")}\n`;

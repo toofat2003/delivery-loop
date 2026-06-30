@@ -1,13 +1,23 @@
 {
   "_README": "Per-AC ACCEPTANCE PROBES — the harness's own check against the REAL product surface (not the agent's evidence text). Every AC MUST have an entry, and GOAL MUST verify the North Star end-to-end scenario. `node .claude/scripts/milestone.mjs probe AC-XXX|GOAL` runs it; `start` requires it RED before work begins; `tick-ac`, `branch-ok`, and `goal-ok` re-run probes live. Fields outcome/surface/falsifier must exactly match the AC doc (GOAL matches docs/00_GOAL.md Goal Probe fields exactly). `serve` is HOW THE HARNESS BRINGS THE SURFACE UP from this checkout (strongly recommended: it also proves provenance — the thing probed is what this repo serves, not a stray process; the harness refuses to probe if something else already answers on the surface). checks[] asserts present[] and absent[] in fetched output. script probes must emit HARNESS_PROBE_SURFACE=<surface> plus a scenario-specific scriptPassRegex, run only after the harness verified the surface answers, and cannot use fixture/temp surfaces unless allowFixture=true has fixtureJustification. Delete the -EXAMPLE entries before delivery (validate-docs enforces this).",
   "_PORT": "Use ${DL_PORT} for the serve port and the surface host:port (NOT a hardcoded port). The harness always provides DL_PORT in product context (assigned per-product by `dl new`, injected by the wrappers / `dl run`), so two products running in parallel never collide on a port. surface and serve are env-expanded by the probe runner; script probes should derive the URL from $DL_PORT rather than pinning it in scriptPassRegex.",
+  "_VISUAL_VERIFY": "Optional visualVerify field adds a SECOND verification layer: a separate QA agent (no implementation context) opens a real browser, walks the journey steps, and reports pass/fail. Use this for any AC whose Outcome involves user interaction (click, upload, form submit, navigation). The deterministic probe (checks[]/script) is Layer 1; visualVerify is Layer 2 — it catches 'the button is there but does nothing' failures that string-matching probes miss. tooling selects the browser automation method: 'browser-use' (Chrome MCP, default for web), 'computer-use' (native desktop apps), or a custom command. Run via: engine/scripts/visual-verify.sh AC-XXX",
   "GOAL-EXAMPLE": {
     "outcome": "a real user completes the North Star scenario end to end on the production-like surface",
     "surface": "http://localhost:${DL_PORT}",
     "falsifier": "the scenario stops before the final user-visible result or any old behaviour remains visible",
     "serve": "npm run build && npm run preview -- --port ${DL_PORT}",
     "script": "npm run e2e:goal",
-    "scriptPassRegex": "GOAL_E2E_OK finalUrl=\\S+/result checks=all"
+    "scriptPassRegex": "GOAL_E2E_OK finalUrl=\\S+/result checks=all",
+    "visualVerify": {
+      "journey": [
+        "Open the home page and confirm the main navigation is visible",
+        "Click the primary call-to-action button",
+        "Complete the core workflow (fill form / upload file / submit)",
+        "Confirm the final result page shows the expected output"
+      ],
+      "tooling": "browser-use"
+    }
   },
   "AC-000-EXAMPLE-declarative": {
     "outcome": "the served home page shows the welcome heading as real text",
@@ -25,5 +35,23 @@
     "serve": "npm run build && npm run preview -- --port ${DL_PORT}",
     "script": "npm run e2e:ac000",
     "scriptPassRegex": "AC000_VISUAL_OK worstPixel=0"
+  },
+  "AC-000-EXAMPLE-interactive": {
+    "outcome": "the user uploads a video file and the processing progress bar appears within 5 seconds",
+    "surface": "http://localhost:${DL_PORT}/upload",
+    "falsifier": "clicking the upload button with a valid video file produces no visible response",
+    "serve": "npm run build && npm run preview -- --port ${DL_PORT}",
+    "script": "npx playwright test e2e/upload.spec.ts",
+    "scriptPassRegex": "UPLOAD_OK file=.+\\.mp4 status=processing",
+    "visualVerify": {
+      "journey": [
+        "Open the upload page at /upload",
+        "Select a sample video file (.mp4) using the file input",
+        "Click the 'Upload' button",
+        "Observe that the progress bar appears and begins advancing",
+        "Wait for processing to complete and confirm the result preview is shown"
+      ],
+      "tooling": "browser-use"
+    }
   }
 }
